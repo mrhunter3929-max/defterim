@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -66,7 +67,14 @@ function swPrecacheInjectorPlugin(): Plugin {
       }
 
       const precacheList = collectPrecacheAssets(outDir);
-      const injection = `self.__PRECACHE_ASSETS__ = ${JSON.stringify(precacheList, null, 2)};`;
+      const cacheVersion = crypto
+        .createHash('sha256')
+        .update(precacheList.join('|'))
+        .digest('hex')
+        .slice(0, 10);
+      const injection =
+        `self.__CACHE_VERSION__ = ${JSON.stringify(cacheVersion)};\n` +
+        `self.__PRECACHE_ASSETS__ = ${JSON.stringify(precacheList, null, 2)};`;
       const swContent = fs.readFileSync(swPath, 'utf8');
 
       let updated: string;

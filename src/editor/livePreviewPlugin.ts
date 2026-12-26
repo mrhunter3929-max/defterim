@@ -14,6 +14,7 @@ import {
   type ViewUpdate,
 } from '@codemirror/view';
 import { findFencedCodeRanges, findMathSpans, renderLatex, type MathSpan } from './latexEngine';
+import { renderMarkdownWithLatex } from './markdownRenderer';
 
 interface MathAnalysis {
   spans: MathSpan[];
@@ -172,6 +173,159 @@ class CheckboxWidget extends WidgetType {
     return event.type === 'mousedown' || event.type === 'click';
   }
 }
+
+class BulletWidget extends WidgetType {
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-defterim-bullet';
+    span.textContent = '•';
+    span.setAttribute('aria-hidden', 'true');
+    return span;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+class TableWidget extends WidgetType {
+  constructor(
+    readonly markdown: string,
+    readonly editPos: number,
+  ) {
+    super();
+  }
+
+  eq(other: TableWidget): boolean {
+    return other.markdown === this.markdown;
+  }
+
+  updateDOM(dom: HTMLElement): boolean {
+    dom.dataset.editPos = String(this.editPos);
+    return true;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const el = document.createElement('div');
+    el.className = 'defterim-live-table-widget note-prose';
+    el.setAttribute('role', 'button');
+    el.setAttribute('tabindex', '-1');
+    el.title = 'Tabloyu düzenlemek için tıklayın';
+    el.dataset.editPos = String(this.editPos);
+    el.innerHTML = renderMarkdownWithLatex(this.markdown);
+
+    el.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const targetPos = Number(el.dataset.editPos ?? this.editPos);
+      const clampedPos = Math.max(0, Math.min(targetPos, view.state.doc.length));
+      view.focus();
+      view.dispatch({
+        selection: { anchor: clampedPos },
+        scrollIntoView: true,
+      });
+    });
+
+    return el;
+  }
+
+  ignoreEvent(event: Event): boolean {
+    return event.type === 'mousedown' || event.type === 'click';
+  }
+}
+
+const TABLE_SEPARATOR_RE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+
+function findMarkdownTableRanges(
+  doc: EditorState['doc'],
+  fenceRanges: Array<{ from: number; to: number }>,
+): Array<{ from: number; to: number; markdown: string }> {
+  const results: Array<{ from: number; to: number; markdown: string }> = [];
+  let lineNo = 1;
+
+  while (lineNo < doc.lines) {
+    const headerLine = doc.line(lineNo);
+    if (
+      isInsideRanges(headerLine.from, fenceRanges) ||
+      !headerLine.text.includes('|') ||
+      headerLine.text.trim().length === 0
+    ) {
+      lineNo += 1;
+      continue;
+    }
+
+    const sepLine = doc.line(lineNo + 1);
+    if (
+      isInsideRanges(sepLine.from, fenceRanges) ||
+      !TABLE_SEPARATOR_RE.test(sepLine.text)
+    ) {
+      lineNo += 1;
+      continue;
+    }
+
+    let endLineNo = lineNo + 1;
+    while (endLineNo < doc.lines) {
+      const nextLine = doc.line(endLineNo + 1);
+      if (
+        isInsideRanges(nextLine.from, fenceRanges) ||
+        nextLine.text.trim().length === 0 ||
+        !nextLine.text.includes('|')
+      ) {
+        break;
+      }
+      endLineNo += 1;
+    }
+
+    const from = headerLine.from;
+    const to = doc.line(endLineNo).to;
+    results.push({
+      from,
+      to,
+      markdown: doc.sliceString(from, to),
+    });
+
+    lineNo = endLineNo + 1;
+  }
+
+  return results;
+}
+
+function buildMultilineTableDecorations(state: EditorState): DecorationSet {
+  const { fenceRanges } = state.field(mathAnalysisField);
+  const tables = findMarkdownTableRanges(state.doc, fenceRanges);
+  const builder = new RangeSetBuilder<Decoration>();
+  const selRanges = state.selection.ranges;
+
+  for (let i = 0; i < tables.length; i++) {
+    const table = tables[i];
+    if (selectionTouchesRange(selRanges, table.from, table.to)) {
+      continue;
+    }
+    builder.add(
+      table.from,
+      table.to,
+      Decoration.replace({
+        widget: new TableWidget(table.markdown, table.from),
+        block: true,
+      }),
+    );
+  }
+
+  return builder.finish();
+}
+
+const multilineTableField = StateField.define<DecorationSet>({
+  create(state) {
+    return buildMultilineTableDecorations(state);
+  },
+  update(decorations, tr) {
+    if (!tr.docChanged && !tr.selection) {
+      return decorations;
+    }
+    return buildMultilineTableDecorations(tr.state);
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
 
 function buildMultilineBlockDecorations(state: EditorState): DecorationSet {
   const { spans } = state.field(mathAnalysisField);
@@ -489,6 +643,28 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
             isReplace: true,
           });
         }
+      } else {
+        // Non-checkbox bullet lists (- , * , + )
+        const bulletMatch = lineText.match(/^(\s*)([-*+])(\s+)/);
+        if (bulletMatch && !isInsideRanges(line.from, protectedInlineRanges)) {
+          items.push({
+            from: line.from,
+            to: line.from,
+            deco: Decoration.line({ class: 'cm-defterim-list-line' }),
+          });
+          if (!lineActive) {
+            const markerFrom = line.from + bulletMatch[1].length;
+            const markerTo = markerFrom + bulletMatch[2].length;
+            items.push({
+              from: markerFrom,
+              to: markerTo,
+              deco: Decoration.replace({
+                widget: new BulletWidget(),
+              }),
+              isReplace: true,
+            });
+          }
+        }
       }
 
       // Inline formatting (skipping replaced math spans)
@@ -655,12 +831,41 @@ const livePreviewTheme = EditorView.theme({
     cursor: 'pointer',
     margin: '0',
   },
+  '.cm-defterim-bullet': {
+    display: 'inline-block',
+    color: 'var(--accent-color)',
+    fontWeight: '700',
+    fontSize: '1.05em',
+    width: '0.85em',
+    textAlign: 'center',
+    userSelect: 'none',
+  },
+  '.cm-defterim-list-line': {
+    paddingLeft: '0.35rem',
+  },
+  '.defterim-live-table-widget': {
+    display: 'block',
+    margin: '0.6rem 0',
+    padding: '0.2rem 0.25rem',
+    borderRadius: 'var(--radius-sm)',
+    border: '1px solid transparent',
+    cursor: 'pointer',
+    transition: 'border-color var(--transition-fast), background-color var(--transition-fast)',
+  },
+  '.defterim-live-table-widget:hover': {
+    borderColor: 'var(--border-strong)',
+    backgroundColor: 'rgba(128, 128, 128, 0.03)',
+  },
+  '.defterim-live-table-widget table': {
+    margin: '0.25em 0',
+  },
 });
 
 export function livePreviewExtension(): Extension {
   return [
     mathAnalysisField,
     multilineBlockMathField,
+    multilineTableField,
     livePreviewViewPlugin,
     livePreviewTheme,
   ];
