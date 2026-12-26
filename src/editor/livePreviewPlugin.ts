@@ -19,14 +19,17 @@ import { renderMarkdownWithLatex } from './markdownRenderer';
 interface MathAnalysis {
   spans: MathSpan[];
   fenceRanges: Array<{ from: number; to: number }>;
+  tableRanges: Array<{ from: number; to: number; markdown: string }>;
 }
 
 const mathAnalysisField = StateField.define<MathAnalysis>({
   create(state) {
     const text = state.doc.toString();
+    const fenceRanges = findFencedCodeRanges(text);
     return {
       spans: findMathSpans(text),
-      fenceRanges: findFencedCodeRanges(text),
+      fenceRanges,
+      tableRanges: findMarkdownTableRanges(state.doc, fenceRanges),
     };
   },
   update(value, tr) {
@@ -34,9 +37,11 @@ const mathAnalysisField = StateField.define<MathAnalysis>({
       return value;
     }
     const text = tr.newDoc.toString();
+    const fenceRanges = findFencedCodeRanges(text);
     return {
       spans: findMathSpans(text),
-      fenceRanges: findFencedCodeRanges(text),
+      fenceRanges,
+      tableRanges: findMarkdownTableRanges(tr.newDoc, fenceRanges),
     };
   },
 });
@@ -175,10 +180,96 @@ class CheckboxWidget extends WidgetType {
 }
 
 class BulletWidget extends WidgetType {
+  constructor(readonly depth: number) {
+    super();
+  }
+
+  eq(other: BulletWidget): boolean {
+    return other.depth === this.depth;
+  }
+
   toDOM(): HTMLElement {
     const span = document.createElement('span');
-    span.className = 'cm-defterim-bullet';
-    span.textContent = '•';
+    span.className = `cm-defterim-bullet cm-defterim-bullet-d${this.depth}`;
+    span.textContent = this.depth === 0 ? '•' : this.depth === 1 ? '◦' : '▪';
+    span.setAttribute('aria-hidden', 'true');
+    return span;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+class OrderedNumberWidget extends WidgetType {
+  constructor(readonly label: string) {
+    super();
+  }
+
+  eq(other: OrderedNumberWidget): boolean {
+    return other.label === this.label;
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-defterim-ordered-num';
+    span.textContent = this.label;
+    span.setAttribute('aria-hidden', 'true');
+    return span;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+class HrWidget extends WidgetType {
+  eq(): boolean {
+    return true;
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-defterim-hr-widget';
+    span.setAttribute('aria-hidden', 'true');
+    return span;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+class CodeFenceHeaderWidget extends WidgetType {
+  constructor(readonly lang: string) {
+    super();
+  }
+
+  eq(other: CodeFenceHeaderWidget): boolean {
+    return other.lang === this.lang;
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-defterim-code-lang-badge';
+    span.textContent = this.lang || 'kod';
+    span.setAttribute('aria-hidden', 'true');
+    return span;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+class CodeFenceFooterWidget extends WidgetType {
+  eq(): boolean {
+    return true;
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span');
+    span.className = 'cm-defterim-code-close-mark';
     span.setAttribute('aria-hidden', 'true');
     return span;
   }
@@ -291,8 +382,7 @@ function findMarkdownTableRanges(
 }
 
 function buildMultilineTableDecorations(state: EditorState): DecorationSet {
-  const { fenceRanges } = state.field(mathAnalysisField);
-  const tables = findMarkdownTableRanges(state.doc, fenceRanges);
+  const { tableRanges: tables } = state.field(mathAnalysisField);
   const builder = new RangeSetBuilder<Decoration>();
   const selRanges = state.selection.ranges;
 
@@ -414,36 +504,149 @@ function addInlineSyntaxDecorations(
   protectedRanges: Array<{ from: number; to: number }>,
   items: DecoItem[],
 ): void {
-  // 1. Inline code spans `...`
+  // 1. Inline code spans (`...`, ``...``, ```...```, CommonMark backtick matching)
   const codeSpans: Array<{ from: number; to: number }> = [];
-  const codeRegex = /`([^`\n]+)`/g;
+  let scanIdx = 0;
+  while (scanIdx < lineText.length) {
+    if (lineText.charCodeAt(scanIdx) !== 96) {
+      scanIdx += 1;
+      continue;
+    }
+    // Check if escaped by odd number of preceding backslashes
+    let backslashes = 0;
+    for (let b = scanIdx - 1; b >= 0 && lineText.charCodeAt(b) === 92; b--) {
+      backslashes += 1;
+    }
+    if (backslashes % 2 === 1) {
+      scanIdx += 1;
+      continue;
+    }
+
+    let tickCount = 0;
+    while (scanIdx + tickCount < lineText.length && lineText.charCodeAt(scanIdx + tickCount) === 96) {
+      tickCount += 1;
+    }
+
+    // Search forward on the same line for an exact-length closing backtick run
+    let closeStart = -1;
+    let searchIdx = scanIdx + tickCount;
+    while (searchIdx < lineText.length) {
+      if (lineText.charCodeAt(searchIdx) === 96) {
+        let runLen = 0;
+        while (searchIdx + runLen < lineText.length && lineText.charCodeAt(searchIdx + runLen) === 96) {
+          runLen += 1;
+        }
+        if (runLen === tickCount) {
+          closeStart = searchIdx;
+          break;
+        }
+        searchIdx += runLen;
+      } else {
+        searchIdx += 1;
+      }
+    }
+
+    if (closeStart === -1) {
+      scanIdx += tickCount;
+      continue;
+    }
+
+    const absFrom = lineFrom + scanIdx;
+    const absTo = lineFrom + closeStart + tickCount;
+    if (!overlapsProtected(absFrom, absTo, protectedRanges)) {
+      codeSpans.push({ from: absFrom, to: absTo });
+
+      const active = selectionTouchesRange(selRanges, absFrom, absTo);
+      items.push({
+        from: absFrom,
+        to: absTo,
+        deco: Decoration.mark({ class: 'cm-defterim-inline-code' }),
+      });
+      if (!active) {
+        items.push({
+          from: absFrom,
+          to: absFrom + tickCount,
+          deco: Decoration.replace({}),
+          isReplace: true,
+        });
+        items.push({
+          from: absTo - tickCount,
+          to: absTo,
+          deco: Decoration.replace({}),
+          isReplace: true,
+        });
+      }
+    }
+
+    scanIdx = closeStart + tickCount;
+  }
+
   let match: RegExpExecArray | null;
-  while ((match = codeRegex.exec(lineText)) !== null) {
+
+  // 2. Markdown links [label](url) — added to allProtected before emphasis regexes
+  const linkSpans: Array<{ from: number; to: number }> = [];
+  const linkProtected = protectedRanges.concat(codeSpans);
+  const linkRegex = /\[([^\]\n]+)\]\(([^)\s\n]+(?:\([^)\s\n]*\)[^)\s\n]*)*)\)/g;
+  while ((match = linkRegex.exec(lineText)) !== null) {
+    if (match.index > 0 && lineText[match.index - 1] === '!') continue;
     const absFrom = lineFrom + match.index;
     const absTo = absFrom + match[0].length;
-    if (overlapsProtected(absFrom, absTo, protectedRanges)) continue;
-    codeSpans.push({ from: absFrom, to: absTo });
+    if (overlapsProtected(absFrom, absTo, linkProtected)) continue;
+    linkSpans.push({ from: absFrom, to: absTo });
 
+    const labelFrom = absFrom + 1;
+    const labelTo = labelFrom + match[1].length;
+    const url = match[2];
     const active = selectionTouchesRange(selRanges, absFrom, absTo);
+
     items.push({
-      from: absFrom,
-      to: absTo,
-      deco: Decoration.mark({ class: 'cm-defterim-inline-code' }),
+      from: labelFrom,
+      to: labelTo,
+      deco: Decoration.mark({
+        class: 'cm-defterim-link',
+        attributes: {
+          'data-href': url,
+          title: url,
+        },
+      }),
     });
     if (!active) {
-      items.push({ from: absFrom, to: absFrom + 1, deco: Decoration.replace({}), isReplace: true });
-      items.push({ from: absTo - 1, to: absTo, deco: Decoration.replace({}), isReplace: true });
+      items.push({ from: absFrom, to: labelFrom, deco: Decoration.replace({}), isReplace: true });
+      items.push({ from: labelTo, to: absTo, deco: Decoration.replace({}), isReplace: true });
     }
   }
 
-  const allProtected = protectedRanges.concat(codeSpans);
+  const allProtected = protectedRanges.concat(codeSpans, linkSpans);
+  const boldItalicSpans: Array<{ from: number; to: number }> = [];
 
-  // 2. Bold **...**
-  const boldRegex = /\*\*([^*\n]+?)\*\*/g;
-  while ((match = boldRegex.exec(lineText)) !== null) {
+  // 3. Bold + Italic ***...***
+  const boldItalicRegex = /\*\*\*([^*\n]+?)\*\*\*/g;
+  while ((match = boldItalicRegex.exec(lineText)) !== null) {
     const absFrom = lineFrom + match.index;
     const absTo = absFrom + match[0].length;
     if (overlapsProtected(absFrom, absTo, allProtected)) continue;
+    boldItalicSpans.push({ from: absFrom, to: absTo });
+
+    const active = selectionTouchesRange(selRanges, absFrom, absTo);
+    items.push({
+      from: absFrom + 3,
+      to: absTo - 3,
+      deco: Decoration.mark({ class: 'cm-defterim-bold-italic' }),
+    });
+    if (!active) {
+      items.push({ from: absFrom, to: absFrom + 3, deco: Decoration.replace({}), isReplace: true });
+      items.push({ from: absTo - 3, to: absTo, deco: Decoration.replace({}), isReplace: true });
+    }
+  }
+
+  const emphasisProtected = allProtected.concat(boldItalicSpans);
+
+  // 4. Bold **...** and __...__ (with CommonMark word-boundary protection on _)
+  const boldAsteriskRegex = /(?<!\*)\*\*(?!\*)([^*\n]+?)(?<!\*)\*\*(?!\*)/g;
+  while ((match = boldAsteriskRegex.exec(lineText)) !== null) {
+    const absFrom = lineFrom + match.index;
+    const absTo = absFrom + match[0].length;
+    if (overlapsProtected(absFrom, absTo, emphasisProtected)) continue;
 
     const active = selectionTouchesRange(selRanges, absFrom, absTo);
     items.push({
@@ -457,12 +660,30 @@ function addInlineSyntaxDecorations(
     }
   }
 
-  // 3. Italic *...* (single asterisk only)
-  const italicRegex = /(?<!\*)\*(?!\*)([^*\n]+?)(?<!\*)\*(?!\*)/g;
-  while ((match = italicRegex.exec(lineText)) !== null) {
+  const boldUnderscoreRegex = /(?<![\p{L}\p{N}_])__(?!_|\s)([^\n]+?)(?<!\s|_)__(?![\p{L}\p{N}_])/gu;
+  while ((match = boldUnderscoreRegex.exec(lineText)) !== null) {
     const absFrom = lineFrom + match.index;
     const absTo = absFrom + match[0].length;
-    if (overlapsProtected(absFrom, absTo, allProtected)) continue;
+    if (overlapsProtected(absFrom, absTo, emphasisProtected)) continue;
+
+    const active = selectionTouchesRange(selRanges, absFrom, absTo);
+    items.push({
+      from: absFrom + 2,
+      to: absTo - 2,
+      deco: Decoration.mark({ class: 'cm-defterim-bold' }),
+    });
+    if (!active) {
+      items.push({ from: absFrom, to: absFrom + 2, deco: Decoration.replace({}), isReplace: true });
+      items.push({ from: absTo - 2, to: absTo, deco: Decoration.replace({}), isReplace: true });
+    }
+  }
+
+  // 5. Italic *...* and _..._ (with CommonMark outer word-boundary protection on _ so snake_case inside prose stays untouched while _words with snake_case_ style properly)
+  const italicAsteriskRegex = /(?<!\*)\*(?!\*)([^*\n]+?)(?<!\*)\*(?!\*)/g;
+  while ((match = italicAsteriskRegex.exec(lineText)) !== null) {
+    const absFrom = lineFrom + match.index;
+    const absTo = absFrom + match[0].length;
+    if (overlapsProtected(absFrom, absTo, emphasisProtected)) continue;
 
     const active = selectionTouchesRange(selRanges, absFrom, absTo);
     items.push({
@@ -476,7 +697,25 @@ function addInlineSyntaxDecorations(
     }
   }
 
-  // 4. Strikethrough ~~...~~
+  const italicUnderscoreRegex = /(?<![\p{L}\p{N}_])_(?!_|\s)([^\n]+?)(?<!\s|_)_(?![\p{L}\p{N}_])/gu;
+  while ((match = italicUnderscoreRegex.exec(lineText)) !== null) {
+    const absFrom = lineFrom + match.index;
+    const absTo = absFrom + match[0].length;
+    if (overlapsProtected(absFrom, absTo, emphasisProtected)) continue;
+
+    const active = selectionTouchesRange(selRanges, absFrom, absTo);
+    items.push({
+      from: absFrom + 1,
+      to: absTo - 1,
+      deco: Decoration.mark({ class: 'cm-defterim-italic' }),
+    });
+    if (!active) {
+      items.push({ from: absFrom, to: absFrom + 1, deco: Decoration.replace({}), isReplace: true });
+      items.push({ from: absTo - 1, to: absTo, deco: Decoration.replace({}), isReplace: true });
+    }
+  }
+
+  // 6. Strikethrough ~~...~~
   const strikeRegex = /~~([^~\n]+?)~~/g;
   while ((match = strikeRegex.exec(lineText)) !== null) {
     const absFrom = lineFrom + match.index;
@@ -495,7 +734,27 @@ function addInlineSyntaxDecorations(
     }
   }
 
-  // 5. Underline <u>...</u>
+  // 7. Highlight ==...==
+  const highlightRegex = /==([^=\n]+?)==/g;
+  while ((match = highlightRegex.exec(lineText)) !== null) {
+    if (match[1].trim().length === 0) continue;
+    const absFrom = lineFrom + match.index;
+    const absTo = absFrom + match[0].length;
+    if (overlapsProtected(absFrom, absTo, allProtected)) continue;
+
+    const active = selectionTouchesRange(selRanges, absFrom, absTo);
+    items.push({
+      from: absFrom + 2,
+      to: absTo - 2,
+      deco: Decoration.mark({ class: 'cm-defterim-highlight' }),
+    });
+    if (!active) {
+      items.push({ from: absFrom, to: absFrom + 2, deco: Decoration.replace({}), isReplace: true });
+      items.push({ from: absTo - 2, to: absTo, deco: Decoration.replace({}), isReplace: true });
+    }
+  }
+
+  // 8. Underline <u>...</u>
   const underlineRegex = /<u>([^<\n]+?)<\/u>/g;
   while ((match = underlineRegex.exec(lineText)) !== null) {
     const absFrom = lineFrom + match.index;
@@ -515,21 +774,42 @@ function addInlineSyntaxDecorations(
   }
 }
 
+function findContainingRange(
+  pos: number,
+  ranges: Array<{ from: number; to: number }>,
+): { from: number; to: number } | null {
+  for (let i = 0; i < ranges.length; i++) {
+    if (pos >= ranges[i].from && pos < ranges[i].to) {
+      return ranges[i];
+    }
+  }
+  return null;
+}
+
+function getListDepth(indent: string): number {
+  const spaces = indent.replace(/\t/g, '  ').length;
+  return Math.min(2, Math.floor(spaces / 2));
+}
+
 function buildVisibleDecorations(view: EditorView): DecorationSet {
   const { state } = view;
   const { doc, selection } = state;
   const selRanges = selection.ranges;
-  const { spans, fenceRanges } = state.field(mathAnalysisField);
+  const { spans, fenceRanges, tableRanges } = state.field(mathAnalysisField);
 
   const items: DecoItem[] = [];
   const protectedInlineRanges: Array<{ from: number; to: number }> = [];
+  const multilineDisplayMathRanges: Array<{ from: number; to: number }> = [];
 
-  // 1. Single-line math spans inside visibleRanges
   for (let i = 0; i < spans.length; i++) {
     const span = spans[i];
     const startLine = doc.lineAt(span.from).number;
     const endLine = doc.lineAt(span.to).number;
-    if (startLine !== endLine) continue; // Handled by multilineBlockMathField
+    if (startLine !== endLine) {
+      multilineDisplayMathRanges.push({ from: span.from, to: span.to });
+      protectedInlineRanges.push({ from: span.from, to: span.to });
+      continue; // Handled by multilineBlockMathField
+    }
 
     const isVisible = view.visibleRanges.some(
       (r) => span.to >= r.from && span.from <= r.to,
@@ -552,7 +832,11 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
     });
   }
 
-  // 2. Line-by-line visible decorations (headings, blockquotes, checkboxes, inline syntax)
+  const activeReplacedTables = tableRanges.filter(
+    (t) => !selectionTouchesRange(selRanges, t.from, t.to),
+  );
+
+  // 2. Line-by-line visible decorations (headings, blockquotes, checkboxes, lists, hr, blank lines, inline syntax)
   const seenLines = new Set<number>();
 
   for (let rIdx = 0; rIdx < view.visibleRanges.length; rIdx++) {
@@ -565,21 +849,99 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
       seenLines.add(lineNo);
 
       const line = doc.line(lineNo);
-      const inFence = isInsideRanges(line.from, fenceRanges);
-      if (inFence) {
-        items.push({
-          from: line.from,
-          to: line.from,
-          deco: Decoration.line({ class: 'cm-defterim-codeblock-line' }),
-        });
-        continue;
-      }
-
       const lineText = line.text;
       const lineActive = selectionTouchesRange(selRanges, line.from, line.to);
 
-      // Headings (# to ####)
-      const headingMatch = lineText.match(/^(#{1,4})\s+/);
+      // Skip lines inside tables replaced by multilineTableField
+      if (isInsideRanges(line.from, activeReplacedTables)) {
+        continue;
+      }
+
+      const fence = findContainingRange(line.from, fenceRanges);
+      if (fence) {
+        const openLineNo = doc.lineAt(fence.from).number;
+        const closeLineNo = doc.lineAt(Math.max(fence.from, fence.to - 1)).number;
+        const isClosingFenceLine =
+          lineNo > openLineNo &&
+          lineNo === closeLineNo &&
+          /^\s*(?:>\s*)*(?:`{3,}|~{3,})\s*$/.test(lineText);
+
+        if (lineNo === openLineNo) {
+          const openMatch = lineText.match(/^\s*(?:>\s*)*(?:`{3,}|~{3,})(.*)$/);
+          const lang = openMatch ? openMatch[1].trim() : '';
+          items.push({
+            from: line.from,
+            to: line.from,
+            deco: Decoration.line({ class: 'cm-defterim-codeblock-line cm-defterim-codeblock-open' }),
+          });
+          if (!lineActive) {
+            items.push({
+              from: line.from,
+              to: line.to,
+              deco: Decoration.replace({ widget: new CodeFenceHeaderWidget(lang) }),
+              isReplace: true,
+            });
+          }
+        } else if (isClosingFenceLine) {
+          items.push({
+            from: line.from,
+            to: line.from,
+            deco: Decoration.line({
+              class: lineActive
+                ? 'cm-defterim-codeblock-line cm-defterim-codeblock-close'
+                : 'cm-defterim-codeblock-line cm-defterim-codeblock-close cm-defterim-codeblock-close-collapsed',
+            }),
+          });
+          if (!lineActive) {
+            items.push({
+              from: line.from,
+              to: line.to,
+              deco: Decoration.replace({ widget: new CodeFenceFooterWidget() }),
+              isReplace: true,
+            });
+          }
+        } else {
+          items.push({
+            from: line.from,
+            to: line.from,
+            deco: Decoration.line({ class: 'cm-defterim-codeblock-line' }),
+          });
+        }
+        continue;
+      }
+
+      // Skip all Markdown decorations inside multiline $$...$$ blocks (including blank lines and raw LaTeX lines when editing)
+      const inDisplayMath = multilineDisplayMathRanges.some(
+        (m) => line.to >= m.from && line.from <= m.to,
+      );
+      if (inDisplayMath) {
+        continue;
+      }
+
+      // Compact blank lines outside code blocks and $$...$$ blocks when cursor is elsewhere
+      if (lineText.trim() === '') {
+        if (!lineActive) {
+          const prevLine = lineNo > 1 ? doc.line(lineNo - 1) : null;
+          const prevIsCompactBlank =
+            prevLine !== null &&
+            prevLine.text.trim() === '' &&
+            !isInsideRanges(prevLine.from, fenceRanges) &&
+            !multilineDisplayMathRanges.some((m) => prevLine.to >= m.from && prevLine.from <= m.to);
+          items.push({
+            from: line.from,
+            to: line.from,
+            deco: Decoration.line({
+              class: prevIsCompactBlank
+                ? 'cm-defterim-blank-line cm-defterim-blank-line-consecutive'
+                : 'cm-defterim-blank-line',
+            }),
+          });
+        }
+        continue;
+      }
+
+      // Headings (# to ######)
+      const headingMatch = lineText.match(/^(#{1,6})\s+/);
       if (headingMatch) {
         const level = headingMatch[1].length;
         items.push({
@@ -617,22 +979,65 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
         }
       }
 
-      // Horizontal rules
-      if (/^\s{0,3}(?:[-*_])\s*(?:[-*_])\s*(?:[-*_])[\s\-*_]*$/.test(lineText) &&
-        /^(\s{0,3})([-*_])(?:\s*\2){2,}\s*$/.test(lineText)) {
-        items.push({
-          from: line.from,
-          to: line.from,
-          deco: Decoration.line({ class: 'cm-defterim-hr-line' }),
-        });
+      // Horizontal rules (inline widget replace; skip Setext underlines and table ranges)
+      if (
+        !isInsideRanges(line.from, tableRanges) &&
+        /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(lineText)
+      ) {
+        let isSetextUnderline = false;
+        if (/^\s{0,3}-+\s*$/.test(lineText) && lineNo > 1) {
+          const prevLine = doc.line(lineNo - 1);
+          const prevTrimmed = prevLine.text.trim();
+          if (
+            prevTrimmed.length > 0 &&
+            !isInsideRanges(prevLine.from, fenceRanges) &&
+            !/^\s{0,3}(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s|([-*_])(?:\s*\1){2,}\s*$)/.test(prevLine.text)
+          ) {
+            isSetextUnderline = true;
+          }
+        }
+        if (!isSetextUnderline) {
+          items.push({
+            from: line.from,
+            to: line.from,
+            deco: Decoration.line({
+              class: lineActive ? 'cm-defterim-hr-line is-active' : 'cm-defterim-hr-line',
+            }),
+          });
+          if (!lineActive) {
+            items.push({
+              from: line.from,
+              to: line.to,
+              deco: Decoration.replace({ widget: new HrWidget() }),
+              isReplace: true,
+            });
+            continue;
+          }
+        }
       }
 
       // Task checkboxes (- [ ] or - [x])
-      const taskMatch = lineText.match(/^(\s*[-*+]\s+)(\[[ xX]\])(?=\s|$)/);
+      const taskMatch = lineText.match(/^(\s*)([-*+]\s+)(\[[ xX]\])(?=\s|$)/);
       if (taskMatch) {
-        const bracketFrom = line.from + taskMatch[1].length;
+        const depth = getListDepth(taskMatch[1]);
+        const bracketFrom = line.from + taskMatch[1].length + taskMatch[2].length;
         const bracketTo = bracketFrom + 3;
-        const checked = taskMatch[2].toLowerCase() === '[x]';
+        const checked = taskMatch[3].toLowerCase() === '[x]';
+        items.push({
+          from: line.from,
+          to: line.from,
+          deco: Decoration.line({
+            class: `cm-defterim-list-line cm-defterim-task-line cm-defterim-list-depth-${depth}`,
+          }),
+        });
+        if (!lineActive && taskMatch[1].length + taskMatch[2].length > 0) {
+          items.push({
+            from: line.from,
+            to: bracketFrom,
+            deco: Decoration.replace({}),
+            isReplace: true,
+          });
+        }
         if (!selectionTouchesRange(selRanges, bracketFrom, bracketTo)) {
           items.push({
             from: bracketFrom,
@@ -647,22 +1052,48 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
         // Non-checkbox bullet lists (- , * , + )
         const bulletMatch = lineText.match(/^(\s*)([-*+])(\s+)/);
         if (bulletMatch && !isInsideRanges(line.from, protectedInlineRanges)) {
+          const depth = getListDepth(bulletMatch[1]);
           items.push({
             from: line.from,
             to: line.from,
-            deco: Decoration.line({ class: 'cm-defterim-list-line' }),
+            deco: Decoration.line({
+              class: `cm-defterim-list-line cm-defterim-list-depth-${depth}`,
+            }),
           });
           if (!lineActive) {
-            const markerFrom = line.from + bulletMatch[1].length;
-            const markerTo = markerFrom + bulletMatch[2].length;
+            const markerEnd = line.from + bulletMatch[1].length + bulletMatch[2].length;
             items.push({
-              from: markerFrom,
-              to: markerTo,
+              from: line.from,
+              to: markerEnd,
               deco: Decoration.replace({
-                widget: new BulletWidget(),
+                widget: new BulletWidget(depth),
               }),
               isReplace: true,
             });
+          }
+        } else {
+          // Ordered lists (1. , 2. )
+          const orderedMatch = lineText.match(/^(\s*)(\d+\.)(\s+)/);
+          if (orderedMatch && !isInsideRanges(line.from, protectedInlineRanges)) {
+            const depth = getListDepth(orderedMatch[1]);
+            items.push({
+              from: line.from,
+              to: line.from,
+              deco: Decoration.line({
+                class: `cm-defterim-list-line cm-defterim-ordered-line cm-defterim-list-depth-${depth}`,
+              }),
+            });
+            if (!lineActive) {
+              const markerEnd = line.from + orderedMatch[1].length + orderedMatch[2].length;
+              items.push({
+                from: line.from,
+                to: markerEnd,
+                deco: Decoration.replace({
+                  widget: new OrderedNumberWidget(orderedMatch[2]),
+                }),
+                isReplace: true,
+              });
+            }
           }
         }
       }
@@ -727,19 +1158,37 @@ const livePreviewTheme = EditorView.theme({
     color: 'var(--text-primary)',
     fontSize: 'var(--editor-font-size)',
     fontFamily: 'var(--font-sans)',
+    minWidth: '0',
+    maxWidth: '100%',
+    width: '100%',
+    boxSizing: 'border-box',
+    overflowX: 'hidden',
   },
   '.cm-scroller': {
     fontFamily: 'var(--font-sans)',
     lineHeight: 'var(--editor-line-height)',
-    overflow: 'visible',
+    overflowX: 'hidden',
+    overflowY: 'visible',
+    minWidth: '0',
+    maxWidth: '100%',
+    width: '100%',
+    boxSizing: 'border-box',
   },
   '.cm-content': {
     padding: '0.5rem 0 6rem 0',
     caretColor: 'var(--accent-color)',
     fontFamily: 'var(--font-sans)',
+    minWidth: '0',
+    maxWidth: '100%',
+    width: '100%',
+    boxSizing: 'border-box',
   },
   '.cm-line': {
     padding: '1px 2px',
+    minWidth: '0',
+    maxWidth: '100%',
+    boxSizing: 'border-box',
+    overflowWrap: 'anywhere',
   },
   '&.cm-focused': {
     outline: 'none',
@@ -755,30 +1204,50 @@ const livePreviewTheme = EditorView.theme({
     backgroundColor: 'rgba(128, 128, 128, 0.045)',
     borderRadius: '4px',
   },
+  '.cm-defterim-blank-line': {
+    lineHeight: '0.45',
+    fontSize: '0.5em',
+    padding: '0 2px !important',
+    margin: '0',
+  },
+  '.cm-defterim-blank-line-consecutive': {
+    lineHeight: '0.2',
+    fontSize: '0.35em',
+  },
   '.cm-defterim-heading': {
     fontWeight: '700',
     lineHeight: '1.35',
     letterSpacing: '-0.015em',
-    paddingTop: '0.35em',
-    paddingBottom: '0.15em',
+    paddingTop: '0.28em',
+    paddingBottom: '0.1em',
   },
   '.cm-defterim-h1': {
-    fontSize: '1.75em',
+    fontSize: '1.7em',
     color: 'var(--heading-1)',
     borderBottom: '1px solid var(--border-subtle)',
   },
   '.cm-defterim-h2': {
-    fontSize: '1.4em',
+    fontSize: '1.38em',
     color: 'var(--heading-2)',
   },
   '.cm-defterim-h3': {
-    fontSize: '1.18em',
+    fontSize: '1.16em',
     color: 'var(--heading-3)',
   },
   '.cm-defterim-h4': {
     fontSize: '1.04em',
     color: 'var(--heading-4)',
     fontStyle: 'italic',
+  },
+  '.cm-defterim-h5': {
+    fontSize: '0.96em',
+    color: 'var(--heading-5)',
+  },
+  '.cm-defterim-h6': {
+    fontSize: '0.9em',
+    color: 'var(--heading-6)',
+    textTransform: 'uppercase',
+    letterSpacing: '0.03em',
   },
   '.cm-defterim-blockquote-line': {
     borderLeft: '4px solid var(--accent-color)',
@@ -790,15 +1259,63 @@ const livePreviewTheme = EditorView.theme({
     fontFamily: 'var(--font-mono)',
     fontSize: '0.9em',
     backgroundColor: 'var(--code-bg)',
+    borderLeft: '3px solid var(--border-strong)',
+    borderRight: '1px solid var(--border-subtle)',
     paddingLeft: '0.75rem',
     paddingRight: '0.75rem',
+  },
+  '.cm-defterim-codeblock-open': {
+    borderTop: '1px solid var(--border-subtle)',
+    borderTopLeftRadius: '6px',
+    borderTopRightRadius: '6px',
+    paddingTop: '0.25rem',
+  },
+  '.cm-defterim-codeblock-close': {
+    borderBottom: '1px solid var(--border-subtle)',
+    borderBottomLeftRadius: '6px',
+    borderBottomRightRadius: '6px',
+    paddingBottom: '0.15rem',
+  },
+  '.cm-defterim-codeblock-close-collapsed': {
+    lineHeight: '0.35',
+    fontSize: '0.45em',
+  },
+  '.cm-defterim-code-lang-badge': {
+    display: 'inline-block',
+    fontFamily: 'var(--font-mono)',
+    fontSize: '0.74em',
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: '0.04em',
+    color: 'var(--text-muted)',
+    backgroundColor: 'var(--bg-elevated)',
+    border: '1px solid var(--border-subtle)',
+    borderRadius: '4px',
+    padding: '0.02em 0.45em',
+    userSelect: 'none',
+  },
+  '.cm-defterim-code-close-mark': {
+    display: 'inline-block',
+    width: '1px',
+    height: '1px',
   },
   '.cm-defterim-inline-code': {
     fontFamily: 'var(--font-mono)',
     fontSize: '0.88em',
+    color: 'var(--inline-code-color)',
     backgroundColor: 'var(--code-bg)',
     padding: '0.1em 0.32em',
     borderRadius: '4px',
+  },
+  '.cm-defterim-link': {
+    color: 'var(--link-color)',
+    textDecoration: 'underline',
+    textUnderlineOffset: '2px',
+    cursor: 'pointer',
+  },
+  '.cm-defterim-bold-italic': {
+    fontWeight: '700',
+    fontStyle: 'italic',
   },
   '.cm-defterim-bold': {
     fontWeight: '700',
@@ -810,13 +1327,30 @@ const livePreviewTheme = EditorView.theme({
     textDecoration: 'line-through',
     opacity: '0.75',
   },
+  '.cm-defterim-highlight': {
+    backgroundColor: 'var(--highlight-bg)',
+    borderRadius: '3px',
+    padding: '0.02em 0.16em',
+  },
   '.cm-defterim-underline': {
     textDecoration: 'underline',
     textUnderlineOffset: '3px',
   },
   '.cm-defterim-hr-line': {
-    borderBottom: '1px solid var(--border-strong)',
-    opacity: '0.6',
+    paddingTop: '0.15em',
+    paddingBottom: '0.15em',
+  },
+  '.cm-defterim-hr-line.is-active': {
+    borderBottom: '1px dashed var(--border-strong)',
+    color: 'var(--text-muted)',
+  },
+  '.cm-defterim-hr-widget': {
+    display: 'inline-block',
+    width: '100%',
+    height: '0',
+    borderTop: '1.5px solid var(--border-strong)',
+    verticalAlign: 'middle',
+    margin: '0.2em 0',
   },
   '.cm-defterim-checkbox-wrap': {
     display: 'inline-flex',
@@ -835,21 +1369,67 @@ const livePreviewTheme = EditorView.theme({
     display: 'inline-block',
     color: 'var(--accent-color)',
     fontWeight: '700',
-    fontSize: '1.05em',
-    width: '0.85em',
+    fontSize: '1.08em',
+    width: '0.95em',
+    textAlign: 'center',
+    userSelect: 'none',
+  },
+  '.cm-defterim-bullet-d1': {
+    color: 'var(--heading-2)',
+  },
+  '.cm-defterim-bullet-d2': {
+    color: 'var(--heading-3)',
+    fontSize: '0.92em',
+  },
+  '.cm-defterim-ordered-num': {
+    display: 'inline-block',
+    color: 'var(--heading-2)',
+    fontWeight: '700',
+    fontSize: '0.9em',
+    minWidth: '1.3em',
+    padding: '0 0.16em',
+    borderRadius: '4px',
+    backgroundColor: 'var(--accent-soft)',
     textAlign: 'center',
     userSelect: 'none',
   },
   '.cm-defterim-list-line': {
-    paddingLeft: '0.35rem',
+    paddingLeft: '1.45em !important',
+    textIndent: '-1.25em',
+  },
+  '.cm-defterim-list-depth-1': {
+    paddingLeft: '2.55em !important',
+    textIndent: '-1.25em',
+  },
+  '.cm-defterim-list-depth-2': {
+    paddingLeft: '3.65em !important',
+    textIndent: '-1.25em',
+  },
+  '.cm-defterim-ordered-line': {
+    paddingLeft: '1.85em !important',
+    textIndent: '-1.65em',
+  },
+  '.cm-defterim-ordered-line.cm-defterim-list-depth-1': {
+    paddingLeft: '2.95em !important',
+    textIndent: '-1.65em',
+  },
+  '.cm-defterim-ordered-line.cm-defterim-list-depth-2': {
+    paddingLeft: '4.05em !important',
+    textIndent: '-1.65em',
   },
   '.defterim-live-table-widget': {
     display: 'block',
-    margin: '0.6rem 0',
-    padding: '0.2rem 0.25rem',
+    margin: '0.2rem 0',
+    padding: '0.15rem 0.25rem',
     borderRadius: 'var(--radius-sm)',
     border: '1px solid transparent',
     cursor: 'pointer',
+    overflowX: 'auto',
+    minWidth: '0',
+    width: '100%',
+    maxWidth: '100%',
+    boxSizing: 'border-box',
+    WebkitOverflowScrolling: 'touch',
     transition: 'border-color var(--transition-fast), background-color var(--transition-fast)',
   },
   '.defterim-live-table-widget:hover': {
@@ -857,7 +1437,31 @@ const livePreviewTheme = EditorView.theme({
     backgroundColor: 'rgba(128, 128, 128, 0.03)',
   },
   '.defterim-live-table-widget table': {
-    margin: '0.25em 0',
+    margin: '0.1em 0',
+  },
+});
+
+const livePreviewLinkHandler = EditorView.domEventHandlers({
+  click(event) {
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const linkEl = target?.closest('.cm-defterim-link');
+    if (!linkEl) return false;
+    const href = linkEl.getAttribute('data-href') ?? '';
+    if (!/^https?:\/\//i.test(href)) return false;
+
+    const isTouchDevice =
+      (typeof window !== 'undefined' &&
+        window.matchMedia?.('(pointer: coarse)').matches) ||
+      (typeof navigator !== 'undefined' &&
+        navigator.maxTouchPoints > 0 &&
+        window.innerWidth <= 900);
+
+    if (event.ctrlKey || event.metaKey || isTouchDevice) {
+      event.preventDefault();
+      window.open(href, '_blank', 'noopener,noreferrer');
+      return true;
+    }
+    return false;
   },
 });
 
@@ -867,6 +1471,7 @@ export function livePreviewExtension(): Extension {
     multilineBlockMathField,
     multilineTableField,
     livePreviewViewPlugin,
+    livePreviewLinkHandler,
     livePreviewTheme,
   ];
 }

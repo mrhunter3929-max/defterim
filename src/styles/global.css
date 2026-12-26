@@ -87,11 +87,30 @@ button {
   background: var(--text-muted);
 }
 
+/* Dış UI Kromu Metin Seçim Koruması (OneNote Ctrl+A izolasyonu) */
+.defterim-topbar-row,
+.defterim-ribbon,
+[data-testid='notebook-sidebar'],
+[data-testid='page-list-pane'],
+.defterim-page-meta,
+.defterim-empty-state {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.cm-content,
+.defterim-read-pane {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 /* Editör ve Zengin Okuma Tipografisi */
 .note-prose {
   font-size: var(--editor-font-size);
   line-height: var(--editor-line-height);
   color: var(--text-primary);
+  min-width: 0;
+  max-width: 100%;
   word-wrap: break-word;
   overflow-wrap: break-word;
 }
@@ -99,12 +118,14 @@ button {
 .note-prose h1,
 .note-prose h2,
 .note-prose h3,
-.note-prose h4 {
+.note-prose h4,
+.note-prose h5,
+.note-prose h6 {
   color: var(--text-primary);
   font-weight: 700;
   line-height: 1.3;
-  margin-top: 1.35em;
-  margin-bottom: 0.55em;
+  margin-top: 0.85em;
+  margin-bottom: 0.35em;
   letter-spacing: -0.015em;
 }
 
@@ -131,30 +152,65 @@ button {
   font-style: italic;
 }
 
+.note-prose h5 {
+  font-size: 0.96em;
+  color: var(--heading-5);
+}
+
+.note-prose h6 {
+  font-size: 0.9em;
+  color: var(--heading-6);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
 .note-prose p {
-  margin: 0.65em 0;
+  margin: 0.42em 0;
 }
 
 .note-prose ul,
 .note-prose ol {
-  margin: 0.45em 0;
-  padding-left: 1.6em;
+  margin: 0.35em 0;
+  padding-left: 1.55em;
 }
 
 .note-prose li {
-  margin: 0.25em 0;
+  margin: 0.16em 0;
+}
+
+.note-prose ul li::marker {
+  color: var(--accent-color);
+  font-weight: 700;
+}
+
+.note-prose ol li::marker {
+  color: var(--heading-2);
+  font-weight: 700;
+}
+
+.note-prose mark {
+  background-color: var(--highlight-bg);
+  color: inherit;
+  padding: 0.05em 0.24em;
+  border-radius: 3px;
+}
+
+.note-prose a {
+  color: var(--link-color);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .note-prose hr {
   border: 0;
   border-top: 1px solid var(--border-subtle);
-  margin: 1.5em 0;
+  margin: 1em 0;
 }
 
 /* OneNote Vurgu Çubuklu Alıntı Bloğu */
 .note-prose blockquote {
-  margin: 1em 0;
-  padding: 0.65em 1em;
+  margin: 0.6em 0;
+  padding: 0.55em 0.95em;
   border-left: 4px solid var(--accent-color);
   background-color: var(--blockquote-bg);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
@@ -173,6 +229,7 @@ button {
 .note-prose code {
   font-family: var(--font-mono);
   font-size: 0.88em;
+  color: var(--inline-code-color);
   background-color: var(--code-bg);
   padding: 0.14em 0.38em;
   border-radius: var(--radius-xs);
@@ -184,9 +241,10 @@ button {
   line-height: 1.5;
   background-color: var(--code-bg);
   border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--border-strong);
   border-radius: var(--radius-md);
-  padding: 0.9rem 1.1rem;
-  margin: 1em 0;
+  padding: 0.8rem 1rem;
+  margin: 0.6em 0;
   overflow-x: auto;
   max-width: 100%;
   white-space: pre;
@@ -194,6 +252,7 @@ button {
 }
 
 .note-prose pre code {
+  color: inherit;
   background: transparent;
   padding: 0;
   font-size: inherit;
@@ -209,7 +268,7 @@ button {
 .note-prose table {
   width: 100%;
   border-collapse: collapse;
-  margin: 1.1em 0;
+  margin: 0.6em 0;
   font-size: 0.94em;
   display: block;
   overflow-x: auto;
@@ -242,8 +301,8 @@ button {
 
 .katex-display {
   display: block;
-  margin: 0.9em 0;
-  padding: 0.45em 0.6em;
+  margin: 0.45em 0;
+  padding: 0.35em 0.5em;
   overflow-x: auto;
   overflow-y: hidden;
   max-width: 100%;
@@ -259,6 +318,10 @@ button {
   display: inline-flex;
   align-items: center;
   padding: 0 3px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: middle;
   border-radius: var(--radius-xs);
   cursor: pointer;
   transition: background-color var(--transition-fast);
@@ -270,13 +333,23 @@ button {
 
 .defterim-latex-block-widget {
   display: block;
-  margin: 0.5rem 0;
-  padding: 0.4rem 0.65rem;
+  margin: 0.15rem 0;
+  padding: 0.25rem 0.5rem;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   border-radius: var(--radius-sm);
   overflow-x: auto;
+  overflow-y: hidden;
   cursor: pointer;
   border: 1px solid transparent;
   transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.defterim-latex-block-widget .katex-display {
+  margin: 0.15em 0;
+  padding: 0.15em 0.3em;
 }
 
 .defterim-latex-block-widget:hover {
@@ -508,6 +581,11 @@ button {
     --heading-2: #2E75B5;
     --heading-3: #3B82C4;
     --heading-4: #4A6FA5;
+    --heading-5: #5B4B8A;
+    --heading-6: #4B5563;
+    --link-color: #1D4ED8;
+    --highlight-bg: #FEF08A;
+    --inline-code-color: #9F1239;
     font-size: 11pt;
     line-height: 1.55;
   }

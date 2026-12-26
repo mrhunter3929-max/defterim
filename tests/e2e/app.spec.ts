@@ -782,8 +782,36 @@ test.describe('Defterim Uçtan Uca Kabul Testleri', () => {
     await page.getByTestId('background-picker-dialog').getByRole('button', { name: 'Kapat' }).click();
     await page.getByRole('tab', { name: 'Bölünmüş' }).click();
     const splitPreview = page.getByTestId('markdown-preview-pane');
+    await expect(splitPreview).toContainText('Finansal Yönetim');
     await expect(splitPreview.locator('.katex').first()).toBeVisible();
     await splitPreview.locator('.katex').first().scrollIntoViewIfNeeded();
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+    );
+    const splitBounds = await page.evaluate(() => {
+      const cmHost = document.querySelector('.defterim-cm-host') as HTMLElement | null;
+      const readPane = document.querySelector('.defterim-read-pane') as HTMLElement | null;
+      if (!cmHost || !readPane) {
+        throw new Error('Bölünmüş görünüm panelleri bulunamadı');
+      }
+      const cmHostRect = cmHost.getBoundingClientRect();
+      const readRect = readPane.getBoundingClientRect();
+      const cmLines = Array.from(cmHost.querySelectorAll('.cm-line')) as HTMLElement[];
+      let maxLineRight = 0;
+      for (const line of cmLines) {
+        const r = line.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight) {
+          if (r.right > maxLineRight) maxLineRight = r.right;
+        }
+      }
+      return {
+        cmHostRight: cmHostRect.x + cmHostRect.width,
+        maxLineRight,
+        readPaneLeft: readRect.x,
+      };
+    });
+    expect(splitBounds.cmHostRight).toBeLessThanOrEqual(splitBounds.readPaneLeft + 2);
+    expect(splitBounds.maxLineRight).toBeLessThanOrEqual(splitBounds.readPaneLeft + 2);
     await page.screenshot({
       path: path.join(JUDGE_SCREENSHOT_DIR, '03-desktop-split-view.png'),
       fullPage: false,
@@ -793,17 +821,54 @@ test.describe('Defterim Uçtan Uca Kabul Testleri', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('tab', { name: 'Canlı' }).click();
     await expect(page.getByTestId('mobile-drawer-toggle')).toBeVisible();
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const drawer = document.querySelector('.defterim-drawer-pane') as HTMLElement | null;
+            if (!drawer) return 0;
+            const r = drawer.getBoundingClientRect();
+            return r.x + r.width;
+          }),
+        { timeout: 5000 },
+      )
+      .toBeLessThanOrEqual(1);
+
     await page.locator('.defterim-editor-scroll').evaluate((el) => {
       el.scrollTop = Math.floor(el.scrollHeight * 0.28);
     });
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+    );
     for (let step = 0; step < 6; step++) {
-      if ((await page.locator('.katex').count()) > 0) break;
+      const hasInViewKatex = await page.evaluate(() => {
+        const katexEls = Array.from(document.querySelectorAll('.cm-content .katex')) as HTMLElement[];
+        return katexEls.some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.bottom > 60 && r.top < window.innerHeight - 20;
+        });
+      });
+      if (hasInViewKatex) break;
       await page.locator('.defterim-editor-scroll').evaluate((el) => {
         el.scrollTop += 450;
       });
+      await page.evaluate(
+        () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))),
+      );
     }
-    await expect(page.locator('.katex').first()).toBeVisible({ timeout: 10000 });
-    await page.locator('.katex').first().scrollIntoViewIfNeeded();
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const katexEls = Array.from(document.querySelectorAll('.cm-content .katex')) as HTMLElement[];
+            return katexEls.some((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0 && r.bottom > 60 && r.top < window.innerHeight - 20;
+            });
+          }),
+        { timeout: 10000 },
+      )
+      .toBe(true);
 
     const overflow = await page.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
@@ -815,5 +880,502 @@ test.describe('Defterim Uçtan Uca Kabul Testleri', () => {
       path: path.join(JUDGE_SCREENSHOT_DIR, '04-mobile-390x844.png'),
       fullPage: false,
     });
+  });
+
+  test('Test 8 — R1 Masaüstü ve Mobil (390x844) Akıllı Yapıştırma, Görsel Hiyerarşi ve Boşluk Eliminasyonu', async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message);
+    });
+
+    const createCleanNewNote = async (title: string) => {
+      const mobileToggle = page.getByTestId('mobile-drawer-toggle');
+      if (await mobileToggle.isVisible()) {
+        await mobileToggle.click();
+        await expect(page.locator('.defterim-drawer-pane')).toHaveClass(/is-open/);
+      }
+      await page.getByTestId('new-page-button').click();
+      await expect(page.getByTestId('note-title-input')).toHaveValue('Yeni Not', {
+        timeout: 10000,
+      });
+      await expect(page.locator('.defterim-drawer-pane')).not.toHaveClass(/is-open/);
+      await page.getByTestId('note-title-input').fill(title);
+      const cmContent = page.locator('.cm-content');
+      await cmContent.click();
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Backspace');
+      await expect(cmContent).toHaveText('');
+    };
+
+    const claudeRichHtml = `
+      <div>
+        <h1>Üst Başlık H1</h1>
+        <h2>Bölüm Başlığı H2</h2>
+        <h5>Alt Detay H5</h5>
+        <p><strong>Önemli:</strong> <mark>Vurgulanmış kavram</mark> ve <a href="https://example.com/not">ders bağlantısı</a>.&nbsp;\u200B</p>
+        <div><br></div>
+        <div><br></div>
+        <p>&nbsp;</p>
+        <ul>
+          <li><p>Birinci madde işareti</p></li>
+          <li><p>İkinci madde işareti</p></li>
+        </ul>
+        <ol>
+          <li>Sıralı adım bir</li>
+          <li>Sıralı adım iki</li>
+        </ol>
+        <hr />
+        <pre><div><span>python</span><button aria-label="Copy">Copy</button></div><code>def vad_filter(beam_size=5):
+    return beam_size * 2</code></pre>
+        <span class="katex-display">
+          <span class="katex">
+            <span class="katex-mathml">
+              <math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+                <semantics>
+                  <annotation encoding="application/x-tex">\\begin{aligned} \\text{Gelir} &= P \\times Q \\\\ \\text{Kâr} &= \\text{Gelir} - \\text{Maliyet} \\end{aligned}</annotation>
+                </semantics>
+              </math>
+            </span>
+            <span class="katex-html" aria-hidden="true">DUPLICATE_KATEX_TEXT</span>
+          </span>
+        </span>
+        <table>
+          <thead><tr><th>Değişken</th><th>Değer</th><th>Açıklama</th></tr></thead>
+          <tbody>
+            <tr><td><code>word_timestamps</code></td><td>100</td><td>Örnek satır</td></tr>
+            <tr><td><code>beam_size</code></td><td>5</td><td>Parametre</td></tr>
+          </tbody>
+        </table>
+        <p>Bitiş satırı</p>
+      </div>
+    `;
+
+    // 1. Desktop (1440x900): paste rich Claude-style HTML via ClipboardEvent('paste')
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await waitForAppReady(page);
+
+    await createCleanNewNote('R1 Masaüstü Akıllı Yapıştırma');
+
+    await page.evaluate((html) => {
+      const target = document.querySelector('.cm-content') as HTMLElement | null;
+      if (!target) throw new Error('.cm-content bulunamadı');
+      target.focus();
+      const dt = new DataTransfer();
+      dt.setData('text/html', html);
+      dt.setData('text/plain', 'plain fallback');
+      const evt = new ClipboardEvent('paste', {
+        clipboardData: dt,
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(evt);
+    }, claudeRichHtml);
+
+    // Move cursor to the very last line so all prior blocks render in non-active live mode
+    await page.locator('.cm-line', { hasText: 'Bitiş satırı' }).first().click();
+
+    // Verify no copy-button or duplicate KaTeX garbage, and snake_case preserved
+    const exportedMd = await exportActiveMarkdown(page);
+    expect(exportedMd).not.toContain('pythonCopy');
+    expect(exportedMd).not.toContain('DUPLICATE_KATEX_TEXT');
+    expect(exportedMd).toContain('vad_filter');
+    expect(exportedMd).toContain('beam_size');
+    expect(exportedMd).toContain('word_timestamps');
+    expect(exportedMd).toContain('==Vurgulanmış kavram==');
+    expect(exportedMd).not.toMatch(/\n{3,}/);
+
+    // Verify live-preview visual hierarchy, non-active HR hidden, KaTeX rendered, and compact vertical gaps
+    await expect(page.locator('.cm-content .katex').first()).toBeVisible({ timeout: 10000 });
+    expect(await page.locator('.cm-content .katex-error').count()).toBe(0);
+
+    const liveMetrics = await page.evaluate(() => {
+      const cmContent = document.querySelector('.cm-content') as HTMLElement | null;
+      if (!cmContent) throw new Error('.cm-content yok');
+
+      const bodyStyle = getComputedStyle(cmContent);
+      const lines = Array.from(cmContent.children) as HTMLElement[];
+
+      const h1Line = lines.find((el) => el.textContent?.includes('Üst Başlık H1'));
+      const h2Line = lines.find((el) => el.textContent?.includes('Bölüm Başlığı H2'));
+      const h5Line = lines.find((el) => el.textContent?.includes('Alt Detay H5'));
+      const codeLine = lines.find((el) => el.textContent?.includes('def vad_filter'));
+      const boldEl = cmContent.querySelector('strong, .cm-defterim-bold') as HTMLElement | null;
+      const markEl = cmContent.querySelector('mark, .cm-defterim-highlight') as HTMLElement | null;
+      const linkEl = cmContent.querySelector('a, .cm-defterim-link') as HTMLElement | null;
+
+      // Non-active HR line must not show raw "---" text
+      const rawHrLineVisible = lines.some((el) => el.textContent?.trim() === '---');
+
+      // Measure vertical gaps between consecutive visible content blocks
+      const visibleBlocks = lines.filter((el) => {
+        const text = (el.textContent ?? '').trim();
+        return (
+          text.length > 0 ||
+          Boolean(el.querySelector('.katex, table, hr, [role="separator"], [class*="hr"]')) ||
+          el.className.includes('hr')
+        );
+      });
+
+      let maxGapPx = 0;
+      for (let i = 1; i < visibleBlocks.length; i += 1) {
+        const prevRect = visibleBlocks[i - 1].getBoundingClientRect();
+        const nextRect = visibleBlocks[i].getBoundingClientRect();
+        const gap = nextRect.top - prevRect.bottom;
+        if (gap > maxGapPx) {
+          maxGapPx = gap;
+        }
+      }
+
+      return {
+        bodyColor: bodyStyle.color,
+        bodyFontSize: parseFloat(bodyStyle.fontSize),
+        h1FontSize: h1Line ? parseFloat(getComputedStyle(h1Line).fontSize) : 0,
+        h1Color: h1Line ? getComputedStyle(h1Line).color : '',
+        h2FontSize: h2Line ? parseFloat(getComputedStyle(h2Line).fontSize) : 0,
+        h2Color: h2Line ? getComputedStyle(h2Line).color : '',
+        h5Color: h5Line ? getComputedStyle(h5Line).color : '',
+        boldWeight: boldEl ? Number(getComputedStyle(boldEl).fontWeight) : 0,
+        markBg: markEl ? getComputedStyle(markEl).backgroundColor : '',
+        linkColor: linkEl ? getComputedStyle(linkEl).color : '',
+        codeBg: codeLine ? getComputedStyle(codeLine).backgroundColor : '',
+        rawHrLineVisible,
+        maxGapPx,
+        visibleBlockCount: visibleBlocks.length,
+      };
+    });
+
+    expect(liveMetrics.visibleBlockCount).toBeGreaterThanOrEqual(8);
+    expect(liveMetrics.h1FontSize).toBeGreaterThan(liveMetrics.h2FontSize);
+    expect(liveMetrics.h2FontSize).toBeGreaterThan(liveMetrics.bodyFontSize);
+    expect(liveMetrics.h1Color).not.toBe(liveMetrics.bodyColor);
+    expect(liveMetrics.h2Color).not.toBe(liveMetrics.bodyColor);
+    expect(liveMetrics.h5Color).not.toBe(liveMetrics.bodyColor);
+    expect(liveMetrics.boldWeight).toBeGreaterThanOrEqual(600);
+    expect(liveMetrics.markBg).not.toBe('rgba(0, 0, 0, 0)');
+    expect(liveMetrics.linkColor).not.toBe(liveMetrics.bodyColor);
+    expect(liveMetrics.codeBg).not.toBe('rgba(0, 0, 0, 0)');
+    expect(liveMetrics.rawHrLineVisible).toBe(false);
+    expect(liveMetrics.maxGapPx).toBeLessThanOrEqual(42);
+
+    // 2. Check Bölünmüş and Okuma modes parity (<mark>, <h5>, links, colored lists, tables, KaTeX)
+    await page.getByRole('tab', { name: 'Bölünmüş' }).click();
+    const previewPane = page.getByTestId('markdown-preview-pane');
+    await expect(previewPane.locator('h5')).toContainText('Alt Detay H5');
+    await expect(previewPane.locator('mark')).toContainText('Vurgulanmış kavram');
+    await expect(previewPane.locator('a[href="https://example.com/not"]')).toBeVisible();
+    await expect(previewPane.locator('hr')).toHaveCount(1);
+    await expect(previewPane.locator('table')).toHaveCount(1);
+    await expect(previewPane.locator('.katex-display')).toBeVisible();
+    expect(await previewPane.locator('.katex-error').count()).toBe(0);
+    await expect(previewPane.locator('em')).toHaveCount(0); // snake_case must not become <em>
+
+    await page.getByRole('tab', { name: 'Okuma' }).click();
+    await expect(previewPane.locator('mark')).toContainText('Vurgulanmış kavram');
+    const readMaxGap = await previewPane.evaluate((el) => {
+      const blocks = Array.from(el.children) as HTMLElement[];
+      let maxGap = 0;
+      for (let i = 1; i < blocks.length; i += 1) {
+        const gap =
+          blocks[i].getBoundingClientRect().top - blocks[i - 1].getBoundingClientRect().bottom;
+        if (gap > maxGap) maxGap = gap;
+      }
+      return maxGap;
+    });
+    expect(readMaxGap).toBeLessThanOrEqual(42);
+
+    // 3. Mobile (390x844): simulate mobile beforeinput (insertFromPaste) with HTML + plain fallback
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('tab', { name: 'Canlı' }).click();
+    await createCleanNewNote('R1 Mobil Yapıştırma');
+
+    // 3a. Mobile beforeinput with dataTransfer
+    await page.evaluate((html) => {
+      const target = document.querySelector('.cm-content') as HTMLElement | null;
+      if (!target) throw new Error('.cm-content bulunamadı');
+      target.focus();
+      const dt = new DataTransfer();
+      dt.setData('text/html', html);
+      dt.setData('text/plain', 'mobil fallback');
+      const evt = new InputEvent('beforeinput', {
+        inputType: 'insertFromPaste',
+        dataTransfer: dt,
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(evt);
+    }, claudeRichHtml);
+
+    // 3b. Mobile beforeinput with data string only (no dataTransfer)
+    await page.keyboard.press('Control+End');
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => {
+      const target = document.querySelector('.cm-content') as HTMLElement | null;
+      if (!target) throw new Error('.cm-content bulunamadı');
+      target.focus();
+      const evt = new InputEvent('beforeinput', {
+        inputType: 'insertFromPaste',
+        data: 'Mobil pano:\u2028•\u00A0Madde X\n\n\n•\u00A0Madde Y',
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(evt);
+    });
+
+    await page.locator('.cm-line', { hasText: 'Madde Y' }).first().click();
+
+    await expect(page.locator('.cm-content')).toContainText('Madde X');
+    await expect(page.locator('.cm-content')).toContainText('Madde Y');
+    expect(await page.locator('.cm-content .katex-error').count()).toBe(0);
+
+    const mobileExport = await exportActiveMarkdown(page);
+    expect(mobileExport).not.toContain('pythonCopy');
+    expect(mobileExport).not.toContain('\u2028');
+    expect(mobileExport).toContain('- Madde X\n- Madde Y');
+
+    // Zero horizontal overflow on 390x844 in both Canlı and Okuma modes
+    const liveOverflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    expect(liveOverflow.scrollWidth).toBeLessThanOrEqual(liveOverflow.clientWidth + 2);
+
+    await page.getByRole('tab', { name: 'Okuma' }).click();
+    await expect(previewPane.locator('.katex').first()).toBeVisible();
+    const readOverflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    expect(readOverflow.scrollWidth).toBeLessThanOrEqual(readOverflow.clientWidth + 2);
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('Test 9 — R1 Gerçek Türkçe Ders Notları Yapıştırma ve Önizleme (Downloads\\Music)', async ({
+    page,
+  }) => {
+    const { finansalPath, makroPath, muhasebePath } = assertCorpusReadable();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message);
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await waitForAppReady(page);
+
+    for (const [label, filePath] of [
+      ['Finansal', finansalPath],
+      ['Makro', makroPath],
+      ['Muhasebe', muhasebePath],
+    ] as const) {
+      const sampleText = fs.readFileSync(filePath, 'utf8').slice(0, 6000);
+      await page.getByTestId('new-page-button').click();
+      await expect(page.getByTestId('note-title-input')).toHaveValue('Yeni Not', {
+        timeout: 10000,
+      });
+      await page.getByTestId('note-title-input').fill(`Yapıştırma — ${label}`);
+
+      const cmContent = page.locator('.cm-content');
+      await cmContent.click();
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Backspace');
+
+      await page.evaluate((plain) => {
+        const target = document.querySelector('.cm-content') as HTMLElement | null;
+        if (!target) throw new Error('.cm-content bulunamadı');
+        target.focus();
+        const dt = new DataTransfer();
+        dt.setData('text/plain', plain);
+        target.dispatchEvent(
+          new ClipboardEvent('paste', {
+            clipboardData: dt,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }, sampleText);
+
+      await page.getByRole('tab', { name: 'Okuma' }).click();
+      const preview = page.getByTestId('markdown-preview-pane');
+      await expect(preview).toBeVisible();
+      expect(await preview.locator('.katex-error').count()).toBe(0);
+      await page.getByRole('tab', { name: 'Canlı' }).click();
+    }
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('Test 10 — R2 Ctrl+A İki Aşamalı Aşamalı Seçim (Canlı, Okuma ve Dış Arayüz Koruması)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await waitForAppReady(page);
+
+    await page.getByTestId('new-page-button').click();
+    await expect(page.getByTestId('note-title-input')).toHaveValue('Yeni Not', { timeout: 10000 });
+    await page.getByTestId('note-title-input').fill('R2 Ctrl+A Test Notu');
+
+    const testDoc = [
+      '# Başlık Satırı',
+      '',
+      'Birinci paragraf satırı',
+      'İkinci paragraf satırı',
+      'Üçüncü paragraf satırı',
+      '',
+      '- Liste madde bir',
+      '- Liste madde iki',
+      '  - Alt liste maddesi',
+      '',
+      '```python',
+      'def ilk():',
+      '    return 1',
+      '',
+      'def ikinci():',
+      '    return 2',
+      '```',
+      '',
+      'Kapanış paragrafı',
+    ].join('\n');
+
+    const cmContent = page.locator('.cm-content');
+    await cmContent.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.insertText(testDoc);
+
+    const getSelectionState = () =>
+      page.evaluate(() => {
+        const sel = window.getSelection();
+        const text = sel ? sel.toString() : '';
+        const anchorNode = sel?.anchorNode ?? null;
+        const focusNode = sel?.focusNode ?? null;
+
+        const isInside = (selector: string): boolean => {
+          const el = document.querySelector(selector);
+          if (!el) return false;
+          const anchorIn = anchorNode ? el.contains(anchorNode) : false;
+          const focusIn = focusNode ? el.contains(focusNode) : false;
+          return anchorIn || focusIn;
+        };
+
+        const intersects = (selector: string): boolean => {
+          const el = document.querySelector(selector);
+          if (!el || !sel || sel.rangeCount === 0) return false;
+          for (let i = 0; i < sel.rangeCount; i += 1) {
+            if (sel.getRangeAt(i).intersectsNode(el)) return true;
+          }
+          return false;
+        };
+
+        return {
+          text,
+          rangeCount: sel?.rangeCount ?? 0,
+          inCmContent: isInside('.cm-content'),
+          inReadPane: isInside('[data-testid="markdown-preview-pane"]'),
+          leaksToSidebar: intersects('[data-testid="notebook-sidebar"]'),
+          leaksToPageList: intersects('[data-testid="page-list-pane"]'),
+          leaksToRibbon: intersects('.defterim-ribbon'),
+          leaksToTopbar: intersects('.defterim-topbar-row'),
+        };
+      });
+
+    // 1. Live mode — multi-line paragraph: 1st Ctrl+A -> paragraph only, 2nd Ctrl+A -> full note only
+    await page.locator('.cm-line', { hasText: 'İkinci paragraf satırı' }).click();
+    await page.keyboard.press('Control+a');
+    const paraSel1 = await getSelectionState();
+    expect(paraSel1.text).toContain('Birinci paragraf satırı');
+    expect(paraSel1.text).toContain('İkinci paragraf satırı');
+    expect(paraSel1.text).toContain('Üçüncü paragraf satırı');
+    expect(paraSel1.text).not.toContain('# Başlık Satırı');
+    expect(paraSel1.text).not.toContain('Liste madde bir');
+    expect(paraSel1.text).not.toContain('Kapanış paragrafı');
+
+    await page.keyboard.press('Control+a');
+    const paraSel2 = await getSelectionState();
+    expect(paraSel2.text).toContain('# Başlık Satırı');
+    expect(paraSel2.text).toContain('Kapanış paragrafı');
+    expect(paraSel2.inCmContent).toBe(true);
+    expect(paraSel2.leaksToSidebar).toBe(false);
+    expect(paraSel2.leaksToPageList).toBe(false);
+    expect(paraSel2.leaksToRibbon).toBe(false);
+    expect(paraSel2.leaksToTopbar).toBe(false);
+
+    // 2. Live mode — fenced code block with internal blank line: 1st Ctrl+A -> entire code block
+    await page.locator('.cm-line', { hasText: 'return 1' }).click();
+    await page.keyboard.press('Control+a');
+    const codeSel1 = await getSelectionState();
+    expect(codeSel1.text).toContain('def ilk():');
+    expect(codeSel1.text).toContain('def ikinci():');
+    expect(codeSel1.text).not.toContain('# Başlık Satırı');
+    expect(codeSel1.text).not.toContain('Kapanış paragrafı');
+
+    await page.keyboard.press('Control+a');
+    const codeSel2 = await getSelectionState();
+    expect(codeSel2.text).toContain('# Başlık Satırı');
+    expect(codeSel2.text).toContain('Kapanış paragrafı');
+
+    // 3. Live mode — contiguous list block: 1st Ctrl+A -> list block only
+    await page.locator('.cm-line', { hasText: 'Liste madde iki' }).click();
+    await page.keyboard.press('Control+a');
+    const listSel1 = await getSelectionState();
+    expect(listSel1.text).toContain('Liste madde bir');
+    expect(listSel1.text).toContain('Alt liste maddesi');
+    expect(listSel1.text).not.toContain('Birinci paragraf satırı');
+    expect(listSel1.text).not.toContain('Kapanış paragrafı');
+
+    // 4. Outer UI / non-input focus guard: Ctrl+A on shell/meta/sidebar must NOT select outer UI
+    await page.locator('.defterim-page-meta').click();
+    await page.keyboard.press('Control+a');
+    const outerGuard = await getSelectionState();
+    expect(outerGuard.leaksToSidebar).toBe(false);
+    expect(outerGuard.leaksToPageList).toBe(false);
+    expect(outerGuard.leaksToRibbon).toBe(false);
+    expect(outerGuard.leaksToTopbar).toBe(false);
+
+    // 5. Read mode (Okuma): 1st Ctrl+A -> active block (<p>), 2nd Ctrl+A -> entire <article>, zero UI leak
+    await page.getByRole('tab', { name: 'Okuma' }).click();
+    const readPane = page.getByTestId('markdown-preview-pane');
+    await expect(readPane).toBeVisible();
+
+    const targetPara = readPane.locator('p', { hasText: 'İkinci paragraf satırı' });
+    await targetPara.dblclick();
+
+    await page.keyboard.press('Control+a');
+    const readSel1 = await getSelectionState();
+    expect(readSel1.inReadPane).toBe(true);
+    expect(readSel1.text).toContain('Birinci paragraf satırı');
+    expect(readSel1.text).toContain('Üçüncü paragraf satırı');
+    expect(readSel1.text).not.toContain('Başlık Satırı');
+    expect(readSel1.text).not.toContain('Kapanış paragrafı');
+
+    await page.keyboard.press('Control+a');
+    const readSel2 = await getSelectionState();
+    expect(readSel2.inReadPane).toBe(true);
+    expect(readSel2.text).toContain('Başlık Satırı');
+    expect(readSel2.text).toContain('Kapanış paragrafı');
+    expect(readSel2.leaksToSidebar).toBe(false);
+    expect(readSel2.leaksToPageList).toBe(false);
+    expect(readSel2.leaksToRibbon).toBe(false);
+    expect(readSel2.leaksToTopbar).toBe(false);
   });
 });

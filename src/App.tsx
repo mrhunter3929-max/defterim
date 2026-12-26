@@ -738,7 +738,28 @@ export const App: React.FC = () => {
 
   return (
     <>
-    <div className="defterim-shell" data-testid="defterim-app">
+    <div
+      className="defterim-shell"
+      data-testid="defterim-app"
+      onKeyDown={(e) => {
+        if (e.defaultPrevented) return;
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 'a') {
+          return;
+        }
+        const target = e.target instanceof HTMLElement ? e.target : null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable ||
+            target.closest('.cm-content') ||
+            target.closest('.defterim-read-pane'))
+        ) {
+          return;
+        }
+        e.preventDefault();
+      }}
+    >
       <style>{`
         @keyframes defterimSpin {
           from { transform: rotate(0deg); }

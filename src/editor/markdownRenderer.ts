@@ -36,8 +36,114 @@ function configureLinkRenderer(md: MarkdownIt): void {
   };
 }
 
+// ==highlight== inline rule emitting <mark>...</mark>
+function configureHighlightPlugin(md: MarkdownIt): void {
+  type InlineRule = Parameters<MarkdownIt['inline']['ruler']['before']>[2];
+  type StateInline = Parameters<InlineRule>[0];
+  type Delimiter = StateInline['delimiters'][number];
+
+  const MARK_CODE = 0x3d; // '='
+
+  const tokenizeMark = (state: StateInline, silent: boolean): boolean => {
+    if (silent) return false;
+    const start = state.pos;
+    if (state.src.charCodeAt(start) !== MARK_CODE) return false;
+
+    const scanned = state.scanDelims(start, true);
+    let len = scanned.length;
+    if (len < 2) return false;
+
+    if (len % 2) {
+      const token = state.push('text', '', 0);
+      token.content = '=';
+      len -= 1;
+    }
+
+    for (let i = 0; i < len; i += 2) {
+      const token = state.push('text', '', 0);
+      token.content = '==';
+      state.delimiters.push({
+        marker: MARK_CODE,
+        length: 0,
+        token: state.tokens.length - 1,
+        end: -1,
+        open: scanned.can_open,
+        close: scanned.can_close,
+      });
+    }
+
+    state.pos += scanned.length;
+    return true;
+  };
+
+  const processDelimiters = (state: StateInline, delimiters: Delimiter[]): void => {
+    const loneMarkers: number[] = [];
+
+    for (let i = 0; i < delimiters.length; i++) {
+      const startDelim = delimiters[i];
+      if (startDelim.marker !== MARK_CODE || startDelim.end === -1) {
+        continue;
+      }
+
+      const endDelim = delimiters[startDelim.end];
+
+      const openToken = state.tokens[startDelim.token];
+      openToken.type = 'mark_open';
+      openToken.tag = 'mark';
+      openToken.nesting = 1;
+      openToken.markup = '==';
+      openToken.content = '';
+
+      const closeToken = state.tokens[endDelim.token];
+      closeToken.type = 'mark_close';
+      closeToken.tag = 'mark';
+      closeToken.nesting = -1;
+      closeToken.markup = '==';
+      closeToken.content = '';
+
+      if (
+        endDelim.token > 0 &&
+        state.tokens[endDelim.token - 1].type === 'text' &&
+        state.tokens[endDelim.token - 1].content === '='
+      ) {
+        loneMarkers.push(endDelim.token - 1);
+      }
+    }
+
+    while (loneMarkers.length > 0) {
+      const idx = loneMarkers.pop()!;
+      let j = idx + 1;
+      while (j < state.tokens.length && state.tokens[j].type === 'mark_close') {
+        j += 1;
+      }
+      j -= 1;
+      if (idx !== j) {
+        const tmp = state.tokens[j];
+        state.tokens[j] = state.tokens[idx];
+        state.tokens[idx] = tmp;
+      }
+    }
+  };
+
+  const postProcessMark = (state: StateInline): boolean => {
+    processDelimiters(state, state.delimiters);
+    for (let curr = 0; curr < state.tokens_meta.length; curr++) {
+      const meta = state.tokens_meta[curr];
+      if (meta && meta.delimiters) {
+        processDelimiters(state, meta.delimiters);
+      }
+    }
+    return false;
+  };
+
+  md.inline.ruler.before('emphasis', 'mark', tokenizeMark);
+  md.inline.ruler2.before('emphasis', 'mark', postProcessMark);
+}
+
 configureLinkRenderer(mdWithHtml);
 configureLinkRenderer(mdWithoutHtml);
+configureHighlightPlugin(mdWithHtml);
+configureHighlightPlugin(mdWithoutHtml);
 
 const ALLOWED_TAGS = [
   'h1',

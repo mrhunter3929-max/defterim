@@ -21,8 +21,15 @@ if (
   'serviceWorker' in navigator
 ) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {
-      // Geliştirme veya kısıtlı ortamlarda SW kayıt hatasını sessizce yoksay
-    });
+    navigator.serviceWorker
+      .register('./sw.js', { scope: './', updateViaCache: 'none' })
+      .then((reg) => {
+        reg.update().catch(() => {
+          // Çevrimdışı veya kısıtlı ortamlarda güncelleme hatasını yoksay
+        });
+      })
+      .catch(() => {
+        // Geliştirme veya kısıtlı ortamlarda SW kayıt hatasını sessizce yoksay
+      });
   });
 }

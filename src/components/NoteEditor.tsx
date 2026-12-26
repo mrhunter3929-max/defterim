@@ -16,7 +16,7 @@ import {
 } from '../editor/editorCommands';
 import { livePreviewExtension } from '../editor/livePreviewPlugin';
 import { renderMarkdownWithLatex } from '../editor/markdownRenderer';
-import { processSmartPaste } from '../editor/smartPaste';
+import { processSmartPaste, processSmartPasteInput } from '../editor/smartPaste';
 import { EditorToolbar } from './EditorToolbar';
 
 const programmaticSyncAnnotation = Annotation.define<boolean>();
@@ -336,18 +336,24 @@ const EDITOR_SCOPED_CSS = `
 .defterim-cm-host {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
 }
 
 .defterim-cm-mount {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 360px;
 }
 
 .defterim-read-pane {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
 }
 
 .defterim-canvas-body.is-split .defterim-read-pane {
@@ -462,6 +468,96 @@ function countWords(text: string): number {
   return trimmed.split(/\s+/).length;
 }
 
+const READ_BLOCK_SELECTOR =
+  'li, blockquote, pre, table, .defterim-math-block, h1, h2, h3, h4, h5, h6, p';
+
+function isNativeTextInput(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.closest('.cm-content')) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+}
+
+function findOuterReadBlock(node: Node | null, root: HTMLElement): HTMLElement | null {
+  let curr: Node | null = node;
+  let outerBlock: HTMLElement | null = null;
+  while (curr && curr !== root) {
+    if (curr instanceof HTMLElement && curr.matches(READ_BLOCK_SELECTOR)) {
+      outerBlock = curr;
+    }
+    curr = curr.parentNode;
+  }
+  return outerBlock;
+}
+
+function selectElementContents(el: HTMLElement, selection: Selection): void {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function selectAllInReadPane(article: HTMLElement): void {
+  const selection = window.getSelection();
+  if (!selection) return;
+
+  if (selection.rangeCount === 0 || selection.anchorNode === article) {
+    selectElementContents(article, selection);
+    return;
+  }
+
+  const currentRange = selection.getRangeAt(0);
+  if (
+    !article.contains(currentRange.startContainer) ||
+    !article.contains(currentRange.endContainer)
+  ) {
+    selectElementContents(article, selection);
+    return;
+  }
+
+  const outerBlock = findOuterReadBlock(currentRange.commonAncestorContainer, article);
+  if (!outerBlock) {
+    selectElementContents(article, selection);
+    return;
+  }
+
+  const blockRange = document.createRange();
+  blockRange.selectNodeContents(outerBlock);
+
+  let coversBlock = false;
+  if (!currentRange.collapsed) {
+    try {
+      const startsBeforeOrAt =
+        currentRange.compareBoundaryPoints(Range.START_TO_START, blockRange) <= 0;
+      const endsAfterOrAt =
+        currentRange.compareBoundaryPoints(Range.END_TO_END, blockRange) >= 0;
+      if (startsBeforeOrAt && endsAfterOrAt) {
+        coversBlock = true;
+      }
+    } catch {
+      coversBlock = false;
+    }
+
+    if (!coversBlock) {
+      const blockText = (outerBlock.textContent ?? '').trim();
+      const selText = selection.toString().trim();
+      if (
+        blockText.length > 0 &&
+        selText === blockText &&
+        outerBlock.contains(currentRange.commonAncestorContainer)
+      ) {
+        coversBlock = true;
+      }
+    }
+  }
+
+  if (coversBlock) {
+    selectElementContents(article, selection);
+  } else {
+    selectElementContents(outerBlock, selection);
+  }
+}
+
 export const NoteEditor: React.FC<NoteEditorProps> = ({
   page,
   backgroundColor,
@@ -479,6 +575,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   onOpenBackgroundPicker,
 }) => {
   const cmContainerRef = useRef<HTMLDivElement | null>(null);
+  const readPaneRef = useRef<HTMLElement | null>(null);
   const editorViewRef = useRef<EditorView | null>(null);
   const [editorViewState, setEditorViewState] = useState<EditorView | null>(null);
 
@@ -494,7 +591,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   useEffect(() => {
     if (viewMode !== 'split') {
-      debouncedPageIdRef.current = page?.id ?? null;
+      debouncedPageIdRef.current = null;
       return;
     }
     const content = page?.content ?? '';
@@ -549,13 +646,28 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           const cleaned = processSmartPaste(event.clipboardData);
           if (cleaned === null) return false;
           event.preventDefault();
-          view.dispatch(
-            view.state.replaceSelection(cleaned),
-            {
-              scrollIntoView: true,
-              userEvent: 'input.paste',
-            },
-          );
+          view.dispatch({
+            ...view.state.replaceSelection(cleaned),
+            scrollIntoView: true,
+            userEvent: 'input.paste',
+          });
+          return true;
+        },
+        beforeinput(event, view) {
+          if (
+            event.inputType !== 'insertFromPaste' &&
+            event.inputType !== 'insertFromPasteAsQuotation'
+          ) {
+            return false;
+          }
+          const cleaned = processSmartPasteInput(event.dataTransfer, event.data);
+          if (cleaned === null) return false;
+          event.preventDefault();
+          view.dispatch({
+            ...view.state.replaceSelection(cleaned),
+            scrollIntoView: true,
+            userEvent: 'input.paste',
+          });
           return true;
         },
       }),
@@ -645,7 +757,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const renderedHtml = useMemo(() => {
     if (!page || viewMode === 'live') return '';
-    const source = viewMode === 'read' ? page.content : debouncedContent;
+    const source =
+      viewMode === 'read' || debouncedPageIdRef.current !== page.id
+        ? page.content
+        : debouncedContent;
     return renderMarkdownWithLatex(source);
   }, [page?.id, page?.content, debouncedContent, viewMode]);
 
@@ -669,6 +784,42 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         } as React.CSSProperties
       }
       aria-label="Not düzenleyici"
+      onKeyDown={(event) => {
+        if (event.defaultPrevented) return;
+        if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'a') {
+          return;
+        }
+        if (isNativeTextInput(event.target)) {
+          return;
+        }
+
+        const targetEl = event.target instanceof HTMLElement ? event.target : null;
+        const readPaneEl = readPaneRef.current;
+
+        if (viewMode === 'read') {
+          if (readPaneEl) {
+            event.preventDefault();
+            event.stopPropagation();
+            selectAllInReadPane(readPaneEl);
+          }
+          return;
+        }
+
+        if (viewMode === 'split' && readPaneEl && targetEl && readPaneEl.contains(targetEl)) {
+          event.preventDefault();
+          event.stopPropagation();
+          selectAllInReadPane(readPaneEl);
+          return;
+        }
+
+        const view = editorViewRef.current;
+        if (view) {
+          event.preventDefault();
+          event.stopPropagation();
+          view.focus();
+          oneNoteSelectAll(view);
+        }
+      }}
     >
       <style>{EDITOR_SCOPED_CSS}</style>
 
@@ -753,19 +904,16 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
               {viewMode !== 'live' && (
                 <article
+                  ref={readPaneRef}
                   className="defterim-read-pane note-prose"
                   data-testid="markdown-preview-pane"
                   tabIndex={0}
                   onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+                    if (e.defaultPrevented) return;
+                    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'a') {
                       e.preventDefault();
-                      const selection = window.getSelection();
-                      if (selection) {
-                        const range = document.createRange();
-                        range.selectNodeContents(e.currentTarget);
-                        selection.removeAllRanges();
-                        selection.addRange(range);
-                      }
+                      e.stopPropagation();
+                      selectAllInReadPane(e.currentTarget);
                     }
                   }}
                   // Sanitized via DOMPurify in renderMarkdownWithLatex + KaTeX trust: false

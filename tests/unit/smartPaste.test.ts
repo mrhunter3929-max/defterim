@@ -1,9 +1,16 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { findFencedCodeRanges } from '../../src/editor/latexEngine';
+import { renderMarkdownWithLatex } from '../../src/editor/markdownRenderer';
 import {
   cleanMarkdownSpacing,
   htmlToCleanMarkdown,
   processSmartPaste,
+  processSmartPasteInput,
 } from '../../src/editor/smartPaste';
+
+const CORPUS_DIR = 'C:\\Users\\windows 11\\Downloads\\Music';
 
 function createMockClipboard(data: { html?: string; plain?: string }): DataTransfer {
   return {
@@ -156,5 +163,244 @@ describe('smartPaste', () => {
 
     const empty = processSmartPaste(createMockClipboard({}));
     expect(empty).toBeNull();
+  });
+
+  it('aligns fenced code segmentation with latexEngine and never concatenates text onto fence lines', () => {
+    const adjacent = 'Giriş\n```\nkod\n```\nSon';
+    expect(cleanMarkdownSpacing(adjacent)).toBe('Giriş\n```\nkod\n```\nSon');
+
+    const fourTicks = [
+      'Başlık',
+      '````markdown',
+      '```ts',
+      '\\(x = 1\\)',
+      '```',
+      '',
+      '',
+      '',
+      '````',
+      'Bitiş',
+    ].join('\n');
+    expect(cleanMarkdownSpacing(fourTicks)).toBe(fourTicks);
+
+    const quotedFence = [
+      '> ```python',
+      '> x = "\\(a + b\\)"',
+      '> ```',
+    ].join('\n');
+    expect(cleanMarkdownSpacing(quotedFence)).toBe(quotedFence);
+
+    const backtickInfo = 'Örnek ```inline\\(a\\)``` ve normal \\(b\\)';
+    expect(cleanMarkdownSpacing(backtickInfo)).toBe('Örnek ```inline\\(a\\)``` ve normal $b$');
+  });
+
+  it('protects inline backtick and double-backtick code spans from math conversion and wrapping', () => {
+    const raw = [
+      'Kullanım: `\\(x + y\\)` ve `\\[a = b\\]` dönüşmemeli, ama \\(z = 1\\) dönüşmeli.',
+      'Çift backtick: `` `\\(c\\)` `` korunmalı.',
+      '`\\frac{a}{b} = c`',
+    ].join('\n');
+
+    const cleaned = cleanMarkdownSpacing(raw);
+    expect(cleaned).toContain('`\\(x + y\\)`');
+    expect(cleaned).toContain('`\\[a = b\\]`');
+    expect(cleaned).toContain('ama $z = 1$ dönüşmeli.');
+    expect(cleaned).toContain('`` `\\(c\\)` ``');
+    expect(cleaned).toContain('`\\frac{a}{b} = c`');
+    expect(cleaned).not.toContain('$$`\\frac{a}{b} = c`$$');
+  });
+
+  it('tracks multiline $$...$$ blocks starting/ending with expressions on delimiter lines', () => {
+    const raw = [
+      '$$ \\begin{aligned}',
+      '\\text{Brüt Satış} &= 100.000 \\\\',
+      '\\text{Net Satış} &= \\frac{100.000}{2} = 50.000',
+      '\\end{aligned} $$',
+      '',
+      'Normal metin satırı.',
+      '\\text{A} = \\text{B}',
+    ].join('\n');
+
+    const cleaned = cleanMarkdownSpacing(raw);
+    expect(cleaned).toBe(
+      [
+        '$$ \\begin{aligned}',
+        '\\text{Brüt Satış} &= 100.000 \\\\',
+        '\\text{Net Satış} &= \\frac{100.000}{2} = 50.000',
+        '\\end{aligned} $$',
+        '',
+        'Normal metin satırı.',
+        '$$\\text{A} = \\text{B}$$',
+      ].join('\n'),
+    );
+  });
+
+  it('normalizes mobile/Unicode invisibles, line separators, and extended bullets', () => {
+    const raw =
+      '\uFEFFSatır 1\u200B\u200E\u00AD\r\n❖ Madde\u00A0bir\u2028➢ Madde iki\u2029➤ Madde üç\u000B\u200F';
+    const cleaned = cleanMarkdownSpacing(raw);
+    expect(cleaned).toBe('Satır 1\n- Madde bir\n- Madde iki\n- Madde üç');
+  });
+
+  it('collapses multi-blank gaps between compatible lists and blockquotes while preserving section resets', () => {
+    const raw = [
+      '- A',
+      '',
+      '',
+      '',
+      '- B',
+      '  - B1',
+      '',
+      '',
+      '- C',
+      '',
+      '1. Birinci',
+      '',
+      '',
+      '2. İkinci',
+      '',
+      '',
+      '1. Yeni Bölüm',
+      '',
+      '> Alıntı 1',
+      '',
+      '',
+      '> Alıntı 2',
+    ].join('\n');
+
+    const cleaned = cleanMarkdownSpacing(raw);
+    expect(cleaned).toBe(
+      [
+        '- A',
+        '- B',
+        '  - B1',
+        '- C',
+        '',
+        '1. Birinci',
+        '2. İkinci',
+        '',
+        '1. Yeni Bölüm',
+        '',
+        '> Alıntı 1',
+        '> Alıntı 2',
+      ].join('\n'),
+    );
+  });
+
+  it('handles Claude code blocks (excluding Copy buttons), nested li, ol start, marks, links, inline CSS, and empty HTML voids', () => {
+    const html = `
+      <div>
+        <h3>Özet</h3>
+        <p>&nbsp;</p>
+        <p><br></p>
+        <div><br></div>
+        <p><strong>A</strong> <em>B</em> <mark>önemli</mark> <u>altı</u> <del>eski</del> <a href="https://example.com">Kaynak</a></p>
+        <p><span style="font-weight: 700">Kalın</span> <span style="font-style: italic">Eğik</span> <span style="text-decoration: underline line-through">Çizili</span></p>
+        <ol start="5">
+          <li><p>Beşinci madde</p><p>Devam paragrafı</p>
+            <ul>
+              <li>Alt madde</li>
+            </ul>
+          </li>
+          <li>Altıncı madde<blockquote><p>Alıntı notu</p></blockquote></li>
+        </ol>
+        <pre><div><span>python</span><button aria-label="Copy">Copy</button></div><code class="language-python">def f():\n    return 42</code></pre>
+        <pre><div><span>python</span><button aria-label="Copy code">Copy</button></div>def selam():\n    return "merhaba"</pre>
+        <pre><button>Copy</button>echo "hello"</pre>
+        <pre><span>plain</span>\ncode_line()</pre>
+        <hr>
+        <table>
+          <tr><th>Formül</th><th>Not</th></tr>
+          <tr><td><span class="katex-display"><math><semantics><annotation encoding="application/x-tex">x^2 + y^2</annotation></semantics></math><span class="katex-html">x2+y2</span></span></td><td><span data-tex="a_1"></span></td></tr>
+        </table>
+      </div>
+    `;
+
+    const md = htmlToCleanMarkdown(html);
+    expect(md).toContain('### Özet');
+    expect(md).toContain('**A** *B* ==önemli== <u>altı</u> ~~eski~~ [Kaynak](https://example.com)');
+    expect(md).toContain('**Kalın** *Eğik* ~~<u>Çizili</u>~~');
+    expect(md).toContain('5. Beşinci madde\n\n  Devam paragrafı\n  - Alt madde\n6. Altıncı madde\n  > Alıntı notu');
+    expect(md).toContain('```python\ndef f():\n    return 42\n```');
+    expect(md).toContain('```python\ndef selam():\n    return "merhaba"\n```');
+    expect(md).not.toContain('pythondef');
+    expect(md).toContain('```\necho "hello"\n```');
+    expect(md).toContain('```\nplain\ncode_line()\n```');
+    expect(md).not.toContain('Copy');
+    expect(md).toContain('---');
+    expect(md).toContain('| Formül | Not |\n| --- | --- |\n| $x^2 + y^2$ | $a_1$ |');
+    expect(md).not.toContain('x2+y2');
+  });
+
+  it('recognizes inline-styled spans in processSmartPaste and supports mobile beforeinput fallback via processSmartPasteInput', () => {
+    const styledHtmlPaste = processSmartPaste(
+      createMockClipboard({
+        html: '<span style="font-weight: 700">Mobil</span> <span style="font-style: italic">Not</span>',
+        plain: 'Mobil Not',
+      }),
+    );
+    expect(styledHtmlPaste).toBe('**Mobil** *Not*');
+
+    const mobileBeforeInput = processSmartPasteInput(
+      null,
+      'Başlık\u200B\u2028• Birinci\u00A0madde\n\n\n• İkinci madde',
+    );
+    expect(mobileBeforeInput).toBe('Başlık\n- Birinci madde\n- İkinci madde');
+
+    const emptyDataTransferWithFallback = processSmartPasteInput(
+      createMockClipboard({}),
+      '\\(x = 5\\)',
+    );
+    expect(emptyDataTransferWithFallback).toBe('$x = 5$');
+
+    expect(processSmartPasteInput(null, '')).toBeNull();
+  });
+
+  it('cleans and renders all 38 read-only .md corpus files without LaTeX errors or multi-blank-line gaps', () => {
+    if (!fs.existsSync(CORPUS_DIR)) {
+      throw new Error(`Korpus klasörüne erişilemiyor: ${CORPUS_DIR}`);
+    }
+
+    const entries = fs
+      .readdirSync(CORPUS_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md'))
+      .map((entry) => entry.name)
+      .sort();
+
+    expect(entries.length).toBeGreaterThanOrEqual(38);
+
+    const errors: Array<{ file: string; issue: string }> = [];
+
+    for (const fileName of entries) {
+      const fullPath = path.join(CORPUS_DIR, fileName);
+      const raw = fs.readFileSync(fullPath, 'utf8');
+      const cleaned = cleanMarkdownSpacing(raw);
+      expect(cleaned.trim().length).toBeGreaterThan(0);
+
+      // Verify no 3+ consecutive newlines exist outside fenced code blocks
+      const fenceRanges = findFencedCodeRanges(cleaned);
+      let cursor = 0;
+      for (const range of fenceRanges) {
+        const outside = cleaned.slice(cursor, range.from);
+        if (/\n{3,}/.test(outside)) {
+          errors.push({ file: fileName, issue: 'triple-newline-outside-fence' });
+        }
+        cursor = range.to;
+      }
+      if (/\n{3,}/.test(cleaned.slice(cursor))) {
+        errors.push({ file: fileName, issue: 'triple-newline-tail' });
+      }
+
+      const html = renderMarkdownWithLatex(cleaned);
+      if (
+        html.includes('katex-error') ||
+        html.includes('defterim-latex-error') ||
+        html.toLowerCase().includes('#cc0000')
+      ) {
+        errors.push({ file: fileName, issue: 'latex-render-error' });
+      }
+    }
+
+    expect(errors).toEqual([]);
   });
 });
