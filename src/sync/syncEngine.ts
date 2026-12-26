@@ -1,0 +1,583 @@
+import {
+  DEVICE_ID_STORAGE_KEY,
+  PENDING_SYNC_STORAGE_KEY,
+} from '../constants/presets';
+import { computeContentHash, getOrCreateDeviceId } from '../storage/db';
+import type { StorageService, SyncService } from '../types/contracts';
+import type {
+  CloudSyncProvider,
+  Notebook,
+  Page,
+  SaveState,
+  Section,
+  SyncConfig,
+  SyncConflict,
+  SyncResult,
+  SyncVault,
+  ThemeSettings,
+} from '../types/models';
+import { GitHubGistProvider, sanitizeVaultForSync } from './githubGistProvider';
+import { HttpSyncProvider } from './httpSyncProvider';
+
+export interface SyncServiceOptions {
+  onStateChange?: (state: SaveState, detail?: string) => void;
+  fetchFn?: typeof fetch;
+}
+
+const DELETED_HASH_MARKER = '__deleted__';
+
+function formatConflictTimestamp(ts: number): string {
+  const date = new Date(ts);
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+}
+
+function effectiveHash(page: Page): string {
+  if (page.deletedAt) {
+    return DELETED_HASH_MARKER;
+  }
+  return computeContentHash(page.content);
+}
+
+function setPendingSyncFlag(pending: boolean): void {
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      if (pending) {
+        globalThis.localStorage.setItem(PENDING_SYNC_STORAGE_KEY, '1');
+      } else {
+        globalThis.localStorage.removeItem(PENDING_SYNC_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function hasPendingSyncFlag(): boolean {
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      return globalThis.localStorage.getItem(PENDING_SYNC_STORAGE_KEY) === '1';
+    }
+  } catch {
+    // Ignore
+  }
+  return false;
+}
+
+function pageMetadataDiffers(a: Page, b: Page): boolean {
+  return (
+    a.title !== b.title ||
+    a.sectionId !== b.sectionId ||
+    a.backgroundColor !== b.backgroundColor ||
+    a.pinned !== b.pinned ||
+    a.order !== b.order
+  );
+}
+
+function notebookDiffers(a: Notebook, b: Notebook): boolean {
+  return (
+    a.title !== b.title ||
+    a.color !== b.color ||
+    a.order !== b.order ||
+    Boolean(a.deletedAt) !== Boolean(b.deletedAt)
+  );
+}
+
+function sectionDiffers(a: Section, b: Section): boolean {
+  return (
+    a.notebookId !== b.notebookId ||
+    a.title !== b.title ||
+    a.color !== b.color ||
+    a.order !== b.order ||
+    Boolean(a.deletedAt) !== Boolean(b.deletedAt)
+  );
+}
+
+function generateConflictId(baseId: string, now: number): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+  return `${baseId}-conflict-${now}-${rand}`;
+}
+
+export function createSyncService(
+  storage: StorageService,
+  options: SyncServiceOptions = {},
+): SyncService {
+  const { onStateChange, fetchFn } = options;
+
+  const getProvider = (config?: SyncConfig): CloudSyncProvider | null => {
+    if (!config || config.provider === 'none') {
+      return null;
+    }
+
+    if (config.provider === 'github-gist') {
+      if (!config.githubToken?.trim()) {
+        return null;
+      }
+      return new GitHubGistProvider({
+        token: config.githubToken,
+        gistId: config.gistId,
+        fetchFn,
+      });
+    }
+
+    if (config.provider === 'http-sync') {
+      if (!config.httpEndpoint?.trim()) {
+        return null;
+      }
+      return new HttpSyncProvider({
+        endpoint: config.httpEndpoint,
+        authToken: config.httpAuthToken,
+        fetchFn,
+      });
+    }
+
+    return null;
+  };
+
+  const testConnection = async (config: SyncConfig): Promise<{ ok: boolean; message: string }> => {
+    if (config.provider === 'none') {
+      return {
+        ok: false,
+        message: 'Eşitleme sağlayıcısı seçilmedi.',
+      };
+    }
+
+    const provider = getProvider(config);
+    if (!provider) {
+      return {
+        ok: false,
+        message:
+          config.provider === 'github-gist'
+            ? 'GitHub kişisel erişim belirteci (PAT) gerekli.'
+            : 'HTTP eşitleme uç noktası (URL) gerekli.',
+      };
+    }
+
+    return provider.testConnection();
+  };
+
+  const buildLocalVault = async (vaultRevision: number): Promise<SyncVault> => {
+    const [notebooks, sections, pages, theme] = await Promise.all([
+      storage.getNotebooks(true),
+      storage.getSections(undefined, true),
+      storage.getPages(undefined, true),
+      storage.getThemeSettings(),
+    ]);
+
+    let deviceId = 'local-device';
+    try {
+      deviceId =
+        globalThis.localStorage?.getItem(DEVICE_ID_STORAGE_KEY) || getOrCreateDeviceId();
+    } catch {
+      deviceId = getOrCreateDeviceId();
+    }
+
+    return sanitizeVaultForSync({
+      schemaVersion: 1,
+      deviceId,
+      exportedAt: Date.now(),
+      vaultRevision,
+      notebooks,
+      sections,
+      pages,
+      theme,
+    });
+  };
+
+  const mergeRemoteVault = async (
+    remoteVault: SyncVault,
+    baseHashes: Record<string, string>,
+  ): Promise<{
+    pushed: number;
+    pulled: number;
+    conflicts: SyncConflict[];
+    needsPush: boolean;
+  }> => {
+    const now = Date.now();
+    const [localNotebooks, localSections, localPages, localTheme] = await Promise.all([
+      storage.getNotebooks(true),
+      storage.getSections(undefined, true),
+      storage.getPages(undefined, true),
+      storage.getThemeSettings(),
+    ]);
+
+    let pushed = 0;
+    let pulled = 0;
+    let needsPush = false;
+    const conflicts: SyncConflict[] = [];
+
+    // 1. Merge Notebooks
+    const localNbMap = new Map(localNotebooks.map((n) => [n.id, n]));
+    const remoteNbMap = new Map(remoteVault.notebooks.map((n) => [n.id, n]));
+    const allNbIds = new Set([...localNbMap.keys(), ...remoteNbMap.keys()]);
+
+    for (const id of allNbIds) {
+      const local = localNbMap.get(id);
+      const remote = remoteNbMap.get(id);
+      if (!local && remote) {
+        await storage.saveNotebook(remote);
+      } else if (local && !remote) {
+        needsPush = true;
+      } else if (local && remote && notebookDiffers(local, remote)) {
+        if (remote.updatedAt > local.updatedAt) {
+          await storage.saveNotebook(remote);
+        } else if (local.updatedAt > remote.updatedAt) {
+          needsPush = true;
+        }
+      }
+    }
+
+    // 2. Merge Sections
+    const localSecMap = new Map(localSections.map((s) => [s.id, s]));
+    const remoteSecMap = new Map(remoteVault.sections.map((s) => [s.id, s]));
+    const allSecIds = new Set([...localSecMap.keys(), ...remoteSecMap.keys()]);
+
+    for (const id of allSecIds) {
+      const local = localSecMap.get(id);
+      const remote = remoteSecMap.get(id);
+      if (!local && remote) {
+        await storage.saveSection(remote);
+      } else if (local && !remote) {
+        needsPush = true;
+      } else if (local && remote && sectionDiffers(local, remote)) {
+        if (remote.updatedAt > local.updatedAt) {
+          await storage.saveSection(remote);
+        } else if (local.updatedAt > remote.updatedAt) {
+          needsPush = true;
+        }
+      }
+    }
+
+    // 3. Merge ThemeSettings
+    const remoteTheme: ThemeSettings | undefined = remoteVault.theme;
+    if (remoteTheme) {
+      const themeChanged =
+        remoteTheme.appBackgroundColor !== localTheme.appBackgroundColor ||
+        remoteTheme.sidebarAccentColor !== localTheme.sidebarAccentColor ||
+        remoteTheme.fontSizePx !== localTheme.fontSizePx ||
+        remoteTheme.lineWidthMode !== localTheme.lineWidthMode;
+
+      if (themeChanged) {
+        if ((remoteTheme.updatedAt ?? 0) > (localTheme.updatedAt ?? 0)) {
+          await storage.saveThemeSettings(remoteTheme);
+        } else if ((localTheme.updatedAt ?? 0) > (remoteTheme.updatedAt ?? 0)) {
+          needsPush = true;
+        }
+      }
+    }
+
+    // 4. Merge Pages with 3-way conflict detection
+    const localPageMap = new Map(localPages.map((p) => [p.id, p]));
+    const remotePageMap = new Map(remoteVault.pages.map((p) => [p.id, p]));
+    const allPageIds = new Set([...localPageMap.keys(), ...remotePageMap.keys()]);
+
+    for (const pageId of allPageIds) {
+      const local = localPageMap.get(pageId);
+      const remote = remotePageMap.get(pageId);
+      const baseHash = baseHashes[pageId];
+
+      // Remote-only page
+      if (!local && remote) {
+        await storage.savePage({
+          ...remote,
+          contentHash: computeContentHash(remote.content),
+        });
+        if (!remote.deletedAt) {
+          pulled += 1;
+        }
+        continue;
+      }
+
+      // Local-only page
+      if (local && !remote) {
+        pushed += 1;
+        needsPush = true;
+        continue;
+      }
+
+      if (!local || !remote) continue;
+
+      const localHash = effectiveHash(local);
+      const remoteHash = effectiveHash(remote);
+
+      // Both deleted
+      if (local.deletedAt && remote.deletedAt) {
+        continue;
+      }
+
+      // Local deleted vs Remote alive
+      if (local.deletedAt && !remote.deletedAt) {
+        if (baseHash !== undefined && remoteHash === baseHash) {
+          // Remote unchanged since sync -> propagate local tombstone
+          pushed += 1;
+          needsPush = true;
+        } else {
+          // Remote modified concurrently -> restore remote version so edits aren't lost
+          await storage.savePage({
+            ...remote,
+            deletedAt: undefined,
+            contentHash: computeContentHash(remote.content),
+          });
+          pulled += 1;
+        }
+        continue;
+      }
+
+      // Local alive vs Remote deleted
+      if (!local.deletedAt && remote.deletedAt) {
+        if (baseHash !== undefined && localHash === baseHash) {
+          // Local unchanged since sync -> apply remote tombstone cleanly
+          await storage.savePage({
+            ...local,
+            deletedAt: remote.deletedAt,
+            updatedAt: Math.max(local.updatedAt, remote.updatedAt),
+          });
+          pulled += 1;
+        } else {
+          // Local modified concurrently -> keep local alive and push
+          pushed += 1;
+          needsPush = true;
+        }
+        continue;
+      }
+
+      // Both alive
+      if (localHash === remoteHash) {
+        if (pageMetadataDiffers(local, remote)) {
+          if (remote.updatedAt > local.updatedAt) {
+            await storage.savePage({
+              ...local,
+              title: remote.title,
+              sectionId: remote.sectionId,
+              backgroundColor: remote.backgroundColor,
+              pinned: remote.pinned,
+              order: remote.order,
+              updatedAt: remote.updatedAt,
+            });
+            pulled += 1;
+          } else if (local.updatedAt > remote.updatedAt) {
+            pushed += 1;
+            needsPush = true;
+          }
+        }
+        continue;
+      }
+
+      // Remote-only change: fast-forward local cleanly
+      if (baseHash !== undefined && localHash === baseHash && remoteHash !== baseHash) {
+        await storage.savePage({
+          ...remote,
+          contentHash: computeContentHash(remote.content),
+        });
+        pulled += 1;
+        continue;
+      }
+
+      // Local-only change: push local to remote
+      if (baseHash !== undefined && localHash !== baseHash && remoteHash === baseHash) {
+        pushed += 1;
+        needsPush = true;
+        continue;
+      }
+
+      // Concurrent change on both sides -> never silently overwrite!
+      const localWins = local.updatedAt >= remote.updatedAt;
+      const winner = localWins ? local : remote;
+      const loser = localWins ? remote : local;
+
+      if (!localWins) {
+        await storage.savePage({
+          ...winner,
+          contentHash: computeContentHash(winner.content),
+        });
+        pulled += 1;
+      } else {
+        pushed += 1;
+      }
+
+      const conflictCopyTitle = `${loser.title} (Çakışma Kopyası - ${formatConflictTimestamp(now)})`;
+      const conflictCopyId = generateConflictId(pageId, now);
+      const conflictPage: Page = {
+        ...loser,
+        id: conflictCopyId,
+        sectionId: winner.sectionId || loser.sectionId,
+        title: conflictCopyTitle,
+        pinned: false,
+        createdAt: now,
+        updatedAt: now,
+        revision: 0,
+        contentHash: computeContentHash(loser.content),
+        deletedAt: undefined,
+      };
+
+      await storage.savePage(conflictPage);
+      pushed += 1;
+      needsPush = true;
+
+      conflicts.push({
+        pageId,
+        originalTitle: winner.title,
+        conflictCopyId,
+        conflictCopyTitle,
+        detectedAt: now,
+      });
+    }
+
+    return { pushed, pulled, conflicts, needsPush };
+  };
+
+  let syncQueue: Promise<unknown> = Promise.resolve();
+
+  const runSyncNow = async (
+    _reason: 'manual' | 'auto' | 'online' = 'manual',
+  ): Promise<SyncResult> => {
+    await storage.init();
+    await storage.flush();
+
+    const config = await storage.getSyncConfig();
+    const provider = getProvider(config);
+
+    if (!provider) {
+      throw new Error('Bulut eşitleme sağlayıcısı yapılandırılmadı.');
+    }
+
+    onStateChange?.('syncing', 'Bulutla eşitleniyor...');
+
+    try {
+      const { vault: remoteVault, etag: remoteEtag } = await provider.pull();
+      let pushed = 0;
+      let pulled = 0;
+      let conflicts: SyncConflict[] = [];
+      let needsPush = false;
+
+      if (!remoteVault) {
+        const localPages = await storage.getPages(undefined, true);
+        pushed = localPages.length;
+        needsPush = true;
+      } else {
+        const merged = await mergeRemoteVault(remoteVault, config.lastSyncedHashes ?? {});
+        pushed = merged.pushed;
+        pulled = merged.pulled;
+        conflicts = merged.conflicts;
+        needsPush = merged.needsPush;
+      }
+
+      const nextRevision =
+        Math.max(config.lastSyncedRevision ?? 0, remoteVault?.vaultRevision ?? 0) +
+        (needsPush ? 1 : 0);
+
+      let finalRemoteId = config.gistId ?? config.httpEndpoint;
+      let finalEtag = remoteEtag ?? config.lastEtag;
+
+      if (needsPush) {
+        const vaultToPush = await buildLocalVault(nextRevision);
+        const pushRes = await provider.push(vaultToPush, remoteEtag);
+        finalRemoteId = pushRes.remoteId;
+        finalEtag = pushRes.etag ?? finalEtag;
+      }
+
+      // Refresh synced baseHashes from final committed local pages
+      const finalPages = await storage.getPages(undefined, true);
+      const nextHashes: Record<string, string> = {};
+      for (const page of finalPages) {
+        nextHashes[page.id] = effectiveHash(page);
+      }
+
+      const syncedAt = Date.now();
+      const updatedConfig: SyncConfig = {
+        ...config,
+        gistId:
+          provider instanceof GitHubGistProvider
+            ? provider.getGistId() ?? config.gistId
+            : config.gistId,
+        lastSyncedAt: syncedAt,
+        lastSyncedRevision: nextRevision,
+        lastSyncedHashes: nextHashes,
+        lastEtag: finalEtag,
+      };
+
+      await storage.saveSyncConfig(updatedConfig);
+      setPendingSyncFlag(false);
+      onStateChange?.('synced', 'Bulutla eşitlendi');
+
+      return {
+        pushed,
+        pulled,
+        conflicts,
+        syncedAt,
+        remoteId: finalRemoteId,
+      };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Eşitleme hatası';
+      onStateChange?.('error', detail);
+      throw error;
+    }
+  };
+
+  const syncNow = (reason: 'manual' | 'auto' | 'online' = 'manual'): Promise<SyncResult> => {
+    const next = syncQueue.then(() => runSyncNow(reason));
+    syncQueue = next.catch(() => undefined);
+    return next;
+  };
+
+  const exportVaultJson = async (): Promise<string> => {
+    await storage.init();
+    await storage.flush();
+    const config = await storage.getSyncConfig();
+    const vault = await buildLocalVault((config.lastSyncedRevision ?? 0) + 1);
+    return JSON.stringify(vault, null, 2);
+  };
+
+  const importVaultJson = async (
+    rawJson: string,
+  ): Promise<{ importedPages: number; conflicts: number }> => {
+    await storage.init();
+    const parsed = JSON.parse(rawJson) as SyncVault;
+    if (
+      !parsed ||
+      parsed.schemaVersion !== 1 ||
+      !Array.isArray(parsed.notebooks) ||
+      !Array.isArray(parsed.sections) ||
+      !Array.isArray(parsed.pages)
+    ) {
+      throw new Error('Geçersiz Defterim yedek (.json) dosyası.');
+    }
+
+    const sanitized = sanitizeVaultForSync(parsed);
+    const config = await storage.getSyncConfig();
+    const merged = await mergeRemoteVault(sanitized, config.lastSyncedHashes ?? {});
+
+    if (config.provider !== 'none') {
+      setPendingSyncFlag(true);
+    }
+
+    return {
+      importedPages: merged.pulled,
+      conflicts: merged.conflicts.length,
+    };
+  };
+
+  const resolvePendingCount = async (): Promise<number> => {
+    const dirtyCount = storage.getDirtyBufferCount();
+    if (dirtyCount > 0) {
+      return dirtyCount;
+    }
+    return hasPendingSyncFlag() ? 1 : 0;
+  };
+
+  return {
+    syncNow,
+    getProvider,
+    testConnection,
+    exportVaultJson,
+    importVaultJson,
+    resolvePendingCount,
+  };
+}

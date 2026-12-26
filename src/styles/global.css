@@ -1,0 +1,327 @@
+@import './tokens.css';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
+/* OneNote 3-Panelli Uygulama Kabuğu */
+.defterim-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.defterim-workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+
+.defterim-canvas-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-canvas);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+/* İnce Kaydırma Çubukları */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: var(--radius-pill);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Editör ve Zengin Okuma Tipografisi */
+.note-prose {
+  font-size: var(--editor-font-size);
+  line-height: var(--editor-line-height);
+  color: var(--text-primary);
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+.note-prose h1,
+.note-prose h2,
+.note-prose h3,
+.note-prose h4 {
+  color: var(--text-primary);
+  font-weight: 700;
+  line-height: 1.3;
+  margin-top: 1.35em;
+  margin-bottom: 0.55em;
+  letter-spacing: -0.015em;
+}
+
+.note-prose h1 {
+  font-size: 1.85em;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 0.25em;
+}
+
+.note-prose h2 {
+  font-size: 1.45em;
+}
+
+.note-prose h3 {
+  font-size: 1.2em;
+}
+
+.note-prose h4 {
+  font-size: 1.05em;
+}
+
+.note-prose p {
+  margin: 0.65em 0;
+}
+
+.note-prose ul,
+.note-prose ol {
+  margin: 0.65em 0;
+  padding-left: 1.6em;
+}
+
+.note-prose li {
+  margin: 0.25em 0;
+}
+
+.note-prose hr {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.5em 0;
+}
+
+/* OneNote Vurgu Çubuklu Alıntı Bloğu */
+.note-prose blockquote {
+  margin: 1em 0;
+  padding: 0.65em 1em;
+  border-left: 4px solid var(--accent-color);
+  background-color: var(--blockquote-bg);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--text-secondary);
+}
+
+.note-prose blockquote > :first-child {
+  margin-top: 0;
+}
+
+.note-prose blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* Satır içi kod ve Fenced kod blokları (ASCII diyagram korumalı) */
+.note-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background-color: var(--code-bg);
+  padding: 0.14em 0.38em;
+  border-radius: var(--radius-xs);
+}
+
+.note-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  line-height: 1.5;
+  background-color: var(--code-bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1.1rem;
+  margin: 1em 0;
+  overflow-x: auto;
+  max-width: 100%;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.note-prose pre code {
+  background: transparent;
+  padding: 0;
+  font-size: inherit;
+  border-radius: 0;
+}
+
+/* GFM Muhasebe ve Veri Tabloları */
+.note-prose .table-scroll-wrapper,
+.note-prose table {
+  max-width: 100%;
+}
+
+.note-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.1em 0;
+  font-size: 0.94em;
+  display: block;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.note-prose th,
+.note-prose td {
+  border: 1px solid var(--border-subtle);
+  padding: 0.55rem 0.75rem;
+  vertical-align: top;
+}
+
+.note-prose th {
+  background-color: var(--table-header-bg);
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.note-prose tr:nth-child(even) td {
+  background-color: rgba(128, 128, 128, 0.03);
+}
+
+/* KaTeX Duyarlı Formül Görünümü ve Yatay Kaydırma */
+.katex {
+  color: var(--katex-ink);
+  font-size: 1.04em;
+}
+
+.katex-display {
+  display: block;
+  margin: 0.9em 0;
+  padding: 0.45em 0.6em;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+  -webkit-overflow-scrolling: touch;
+}
+
+.katex-display > .katex {
+  white-space: nowrap;
+}
+
+.defterim-latex-inline-widget {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 3px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.defterim-latex-inline-widget:hover {
+  background-color: var(--accent-soft);
+}
+
+.defterim-latex-block-widget {
+  display: block;
+  margin: 0.5rem 0;
+  padding: 0.4rem 0.65rem;
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.defterim-latex-block-widget:hover {
+  background-color: var(--accent-soft);
+  border-color: var(--border-subtle);
+}
+
+.defterim-latex-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: var(--radius-xs);
+  border: 1px dashed var(--status-danger);
+  color: var(--status-danger);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+}
+
+/* Mobil ve Dar Ekran Düzeni Yardımcıları */
+.mobile-drawer-backdrop {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  :root {
+    --sidebar-width: 264px;
+    --pagelist-width: 264px;
+  }
+
+  .mobile-drawer-backdrop.is-open {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.42);
+    z-index: 30;
+  }
+
+  .defterim-drawer-pane {
+    position: fixed;
+    top: var(--topbar-height);
+    bottom: 0;
+    left: 0;
+    z-index: 40;
+    box-shadow: var(--shadow-lg);
+    transform: translateX(-105%);
+    transition: transform var(--transition-normal);
+  }
+
+  .defterim-drawer-pane.is-open {
+    transform: translateX(0);
+  }
+}

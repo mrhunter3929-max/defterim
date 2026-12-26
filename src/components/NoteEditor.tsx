@@ -1,0 +1,746 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import 'katex/dist/katex.min.css';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { markdown } from '@codemirror/lang-markdown';
+import { search, searchKeymap } from '@codemirror/search';
+import { Annotation, EditorState, type Extension } from '@codemirror/state';
+import { EditorView, keymap } from '@codemirror/view';
+import { FileText, Upload } from 'lucide-react';
+import type { NoteEditorProps } from '../types/contracts';
+import {
+  insertBlockMath,
+  insertInlineMath,
+  toggleBold,
+  toggleItalic,
+} from '../editor/editorCommands';
+import { livePreviewExtension } from '../editor/livePreviewPlugin';
+import { renderMarkdownWithLatex } from '../editor/markdownRenderer';
+import { EditorToolbar } from './EditorToolbar';
+
+const programmaticSyncAnnotation = Annotation.define<boolean>();
+
+const EDITOR_SCOPED_CSS = `
+.defterim-editor-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.defterim-ribbon {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4rem 0.85rem;
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  backdrop-filter: blur(8px);
+  flex-wrap: wrap;
+  z-index: 15;
+}
+
+.defterim-ribbon-scroll {
+  display: flex;
+  align-items: center;
+  gap: 0.28rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.defterim-ribbon-right {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.defterim-ribbon-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.defterim-ribbon-sep {
+  width: 1px;
+  height: 20px;
+  background-color: var(--border-subtle);
+  margin: 0 0.22rem;
+}
+
+.defterim-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 0.45rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  font-weight: 500;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.defterim-tool-btn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+
+.defterim-tool-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.defterim-tool-text {
+  font-weight: 700;
+  font-size: 0.78rem;
+  letter-spacing: -0.02em;
+}
+
+.defterim-tool-latex {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.defterim-tool-pill {
+  padding: 0 0.6rem;
+  border-color: var(--border-subtle);
+  background-color: var(--bg-elevated);
+}
+
+.defterim-color-swatch-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.defterim-snippet-dropdown {
+  position: relative;
+}
+
+.defterim-snippet-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(360px, 86vw);
+  max-height: 380px;
+  overflow-y: auto;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 0.4rem;
+  z-index: 60;
+}
+
+.defterim-snippet-header {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  padding: 0.35rem 0.55rem 0.45rem;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 0.35rem;
+}
+
+.defterim-snippet-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.18rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.5rem 0.6rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  transition: background-color var(--transition-fast);
+}
+
+.defterim-snippet-item:hover {
+  background-color: var(--bg-hover);
+}
+
+.defterim-snippet-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.defterim-snippet-desc {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.defterim-snippet-code {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--accent-color);
+  background-color: var(--code-bg);
+  padding: 0.16rem 0.35rem;
+  border-radius: var(--radius-xs);
+  margin-top: 0.15rem;
+}
+
+.defterim-view-switcher {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background-color: var(--code-bg);
+  border: 1px solid var(--border-subtle);
+}
+
+.defterim-view-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  height: 26px;
+  padding: 0 0.55rem;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.defterim-view-tab.is-active {
+  background-color: var(--bg-elevated);
+  color: var(--accent-color);
+  box-shadow: var(--shadow-xs);
+}
+
+.defterim-save-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  height: 28px;
+  padding: 0 0.65rem;
+  border-radius: var(--radius-pill);
+  font-size: 0.76rem;
+  font-weight: 600;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  white-space: nowrap;
+}
+
+.defterim-save-badge.tone-success {
+  color: var(--status-success);
+}
+
+.defterim-save-badge.tone-warning {
+  color: var(--status-warning);
+}
+
+.defterim-save-badge.tone-working {
+  color: var(--status-info);
+}
+
+.defterim-save-badge.tone-danger {
+  color: var(--status-danger);
+}
+
+.defterim-save-badge.tone-neutral {
+  color: var(--text-muted);
+}
+
+@keyframes defterimSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.defterim-spin {
+  animation: defterimSpin 0.9s linear infinite;
+}
+
+.defterim-editor-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 1.5rem 1.75rem 3rem;
+}
+
+.defterim-page-paper {
+  margin: 0 auto;
+  width: 100%;
+  transition: max-width var(--transition-normal);
+}
+
+.defterim-page-header {
+  padding-bottom: 0.85rem;
+  margin-bottom: 1.1rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.defterim-title-input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: clamp(1.5rem, 2.5vw, 2rem);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  padding: 0.15rem 0;
+  outline: none;
+}
+
+.defterim-title-input::placeholder {
+  color: var(--text-muted);
+}
+
+.defterim-page-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.defterim-canvas-body {
+  display: flex;
+  gap: 1.5rem;
+  align-items: stretch;
+}
+
+.defterim-canvas-body.is-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+.defterim-cm-host {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.defterim-cm-mount {
+  width: 100%;
+  min-height: 360px;
+}
+
+.defterim-read-pane {
+  flex: 1;
+  min-width: 0;
+}
+
+.defterim-canvas-body.is-split .defterim-read-pane {
+  padding-left: 1.25rem;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.defterim-math-block {
+  display: block;
+  margin: 0.9em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+
+.defterim-math-inline {
+  display: inline-block;
+  vertical-align: baseline;
+  max-width: 100%;
+}
+
+.defterim-task-item {
+  list-style: none;
+  margin-left: -1.35em;
+}
+
+.defterim-read-checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-strong);
+  margin-right: 0.35rem;
+  font-size: 11px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
+.defterim-read-checkbox.is-checked {
+  background-color: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--accent-contrast);
+}
+
+.defterim-empty-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2.5rem 1.5rem;
+  color: var(--text-muted);
+  gap: 0.75rem;
+}
+
+.defterim-empty-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.55rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+
+@media (max-width: 900px) {
+  .defterim-editor-scroll {
+    padding: 1rem 0.95rem 2.5rem;
+  }
+
+  .defterim-canvas-body.is-split {
+    grid-template-columns: 1fr;
+  }
+
+  .defterim-canvas-body.is-split .defterim-read-pane {
+    padding-left: 0;
+    padding-top: 1.25rem;
+    border-left: 0;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .defterim-hide-sm {
+    display: none;
+  }
+}
+`;
+
+function formatTurkishDateTime(timestamp: number): string {
+  try {
+    return new Intl.DateTimeFormat('tr-TR', {
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(timestamp));
+  } catch {
+    return '';
+  }
+}
+
+function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+export const NoteEditor: React.FC<NoteEditorProps> = ({
+  page,
+  backgroundColor,
+  fontSizePx,
+  lineWidthMode,
+  saveState,
+  viewMode,
+  onContentChange,
+  onTitleChange,
+  onBackgroundChange,
+  onViewModeChange,
+  onImportMd,
+  onExportMd,
+  onOpenBackgroundPicker,
+}) => {
+  const cmContainerRef = useRef<HTMLDivElement | null>(null);
+  const editorViewRef = useRef<EditorView | null>(null);
+  const [editorViewState, setEditorViewState] = useState<EditorView | null>(null);
+
+  const activePageIdRef = useRef<string | null>(page?.id ?? null);
+  const lastSyncedPageIdRef = useRef<string | null>(null);
+  const onContentChangeRef = useRef(onContentChange);
+
+  activePageIdRef.current = page?.id ?? null;
+  onContentChangeRef.current = onContentChange;
+
+  const [debouncedContent, setDebouncedContent] = useState<string>(page?.content ?? '');
+  const debouncedPageIdRef = useRef<string | null>(page?.id ?? null);
+
+  useEffect(() => {
+    if (viewMode !== 'split') {
+      debouncedPageIdRef.current = page?.id ?? null;
+      return;
+    }
+    const content = page?.content ?? '';
+    const pid = page?.id ?? null;
+    if (debouncedPageIdRef.current !== pid) {
+      debouncedPageIdRef.current = pid;
+      setDebouncedContent(content);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedContent(content);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [page?.id, page?.content, viewMode]);
+
+  const extensions = useMemo<Extension[]>(
+    () => [
+      history(),
+      markdown(),
+      search(),
+      EditorView.lineWrapping,
+      keymap.of([
+        {
+          key: 'Mod-b',
+          run: (v) => toggleBold(v),
+        },
+        {
+          key: 'Mod-i',
+          run: (v) => toggleItalic(v),
+        },
+        {
+          key: 'Mod-m',
+          run: (v) => insertInlineMath(v),
+        },
+        {
+          key: 'Mod-Shift-m',
+          run: (v) => insertBlockMath(v),
+        },
+        indentWithTab,
+        ...defaultKeymap,
+        ...historyKeymap,
+        ...searchKeymap,
+      ]),
+      livePreviewExtension(),
+      EditorView.updateListener.of((update) => {
+        if (!update.docChanged) return;
+        const isProgrammatic = update.transactions.some((tr) =>
+          tr.annotation(programmaticSyncAnnotation),
+        );
+        if (isProgrammatic) return;
+        const pid = activePageIdRef.current;
+        if (pid) {
+          onContentChangeRef.current(pid, update.state.doc.toString());
+        }
+      }),
+    ],
+    [],
+  );
+
+  const extensionsRef = useRef(extensions);
+  extensionsRef.current = extensions;
+
+  // Mount / destroy CodeMirror EditorView when a page is active
+  useEffect(() => {
+    if (!page) {
+      if (editorViewRef.current) {
+        editorViewRef.current.destroy();
+        editorViewRef.current = null;
+        setEditorViewState(null);
+      }
+      lastSyncedPageIdRef.current = null;
+      return;
+    }
+
+    if (!cmContainerRef.current) return;
+
+    if (!editorViewRef.current) {
+      const startState = EditorState.create({
+        doc: page.content,
+        extensions: extensionsRef.current,
+      });
+      const view = new EditorView({
+        state: startState,
+        parent: cmContainerRef.current,
+      });
+      editorViewRef.current = view;
+      lastSyncedPageIdRef.current = page.id;
+      setEditorViewState(view);
+    }
+  }, [Boolean(page)]);
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      if (editorViewRef.current) {
+        editorViewRef.current.destroy();
+        editorViewRef.current = null;
+      }
+    };
+  }, []);
+
+  // Synchronize page switches and external updates (e.g. cloud sync) without firing onContentChange
+  useEffect(() => {
+    const view = editorViewRef.current;
+    if (!view || !page) return;
+
+    if (lastSyncedPageIdRef.current !== page.id) {
+      lastSyncedPageIdRef.current = page.id;
+      const freshState = EditorState.create({
+        doc: page.content,
+        extensions: extensionsRef.current,
+      });
+      view.setState(freshState);
+      if (viewMode === 'split') {
+        setDebouncedContent(page.content);
+      }
+      return;
+    }
+
+    const currentDoc = view.state.doc.toString();
+    if (currentDoc !== page.content) {
+      view.dispatch({
+        changes: { from: 0, to: currentDoc.length, insert: page.content },
+        annotations: programmaticSyncAnnotation.of(true),
+      });
+    }
+  }, [page?.id, page?.content]);
+
+  const renderedHtml = useMemo(() => {
+    if (!page || viewMode === 'live') return '';
+    const source = viewMode === 'read' ? page.content : debouncedContent;
+    return renderMarkdownWithLatex(source);
+  }, [page?.id, page?.content, debouncedContent, viewMode]);
+
+  const maxWidth =
+    viewMode === 'split'
+      ? '1320px'
+      : lineWidthMode === 'wide'
+        ? '1120px'
+        : '820px';
+
+  const wordCount = useMemo(() => (page ? countWords(page.content) : 0), [page?.content]);
+
+  return (
+    <section
+      className="defterim-editor-root"
+      style={
+        {
+          backgroundColor,
+          '--editor-font-size': `${fontSizePx}px`,
+          '--editor-max-width': maxWidth,
+        } as React.CSSProperties
+      }
+      aria-label="Not düzenleyici"
+    >
+      <style>{EDITOR_SCOPED_CSS}</style>
+
+      <EditorToolbar
+        editorView={editorViewState}
+        page={page}
+        backgroundColor={backgroundColor}
+        saveState={saveState}
+        viewMode={viewMode}
+        onViewModeChange={onViewModeChange}
+        onImportMd={onImportMd}
+        onExportMd={onExportMd}
+        onOpenBackgroundPicker={onOpenBackgroundPicker}
+        onResetPageBackground={
+          page?.backgroundColor
+            ? () => onBackgroundChange(page.id, undefined)
+            : undefined
+        }
+      />
+
+      {!page ? (
+        <div className="defterim-empty-state">
+          <FileText size={42} strokeWidth={1.5} aria-hidden="true" />
+          <h2 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--text-primary)' }}>
+            Henüz seçili bir sayfa yok
+          </h2>
+          <p style={{ margin: 0, maxWidth: '420px', fontSize: '0.92rem' }}>
+            Sol panelden yeni bir sayfa oluşturabilir veya mevcut bir <code>.md</code> ders notunu içeri aktarabilirsiniz.
+          </p>
+          <label className="defterim-empty-btn" style={{ cursor: 'pointer' }}>
+            <Upload size={16} />
+            <span>Markdown (.md) İçe Aktar</span>
+            <input
+              type="file"
+              accept=".md,.markdown,.txt"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) onImportMd(file);
+                e.target.value = '';
+              }}
+            />
+          </label>
+        </div>
+      ) : (
+        <div className="defterim-editor-scroll">
+          <div className="defterim-page-paper" style={{ maxWidth }}>
+            <div className="defterim-page-header">
+              <input
+                type="text"
+                className="defterim-title-input"
+                value={page.title}
+                placeholder="Adsız Sayfa"
+                aria-label="Sayfa başlığı"
+                data-testid="note-title-input"
+                onChange={(e) => onTitleChange(page.id, e.target.value)}
+              />
+              <div className="defterim-page-meta">
+                <span>Son güncelleme: {formatTurkishDateTime(page.updatedAt)}</span>
+                <span>·</span>
+                <span>{wordCount} kelime</span>
+                {page.backgroundColor && (
+                  <>
+                    <span>·</span>
+                    <span>Sayfa rengi: {page.backgroundColor}</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div
+              className={`defterim-canvas-body ${viewMode === 'split' ? 'is-split' : ''}`}
+            >
+              <div
+                className="defterim-cm-host"
+                style={{ display: viewMode === 'read' ? 'none' : 'flex' }}
+                data-testid="codemirror-editor-host"
+              >
+                <div ref={cmContainerRef} className="defterim-cm-mount" />
+              </div>
+
+              {viewMode !== 'live' && (
+                <article
+                  className="defterim-read-pane note-prose"
+                  data-testid="markdown-preview-pane"
+                  // Sanitized via DOMPurify in renderMarkdownWithLatex + KaTeX trust: false
+                  dangerouslySetInnerHTML={{ __html: renderedHtml }}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};
+
+export default NoteEditor;

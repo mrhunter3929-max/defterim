@@ -1,0 +1,434 @@
+import 'fake-indexeddb/auto';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PENDING_SYNC_STORAGE_KEY } from '../../src/constants/presets';
+import { computeContentHash, createDefterimStorage } from '../../src/storage/db';
+import { GitHubGistProvider } from '../../src/sync/githubGistProvider';
+import { HttpSyncProvider } from '../../src/sync/httpSyncProvider';
+import { createSyncService } from '../../src/sync/syncEngine';
+import type { Notebook, Page, Section, SyncConfig, SyncVault } from '../../src/types/models';
+
+function deleteDb(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.deleteDatabase('defterim-db');
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function makeBaseData(now = 1000) {
+  const notebook: Notebook = {
+    id: 'nb-sync',
+    title: 'Eşitleme Defteri',
+    color: '#7719AA',
+    order: 0,
+    createdAt: now,
+    updatedAt: now,
+    revision: 1,
+  };
+  const section: Section = {
+    id: 'sec-sync',
+    notebookId: notebook.id,
+    title: 'Bölüm 1',
+    color: '#1D6FD8',
+    order: 0,
+    createdAt: now,
+    updatedAt: now,
+    revision: 1,
+  };
+  const page: Page = {
+    id: 'page-sync-1',
+    sectionId: section.id,
+    title: 'Ders Notu',
+    content: 'Başlangıç metni',
+    pinned: false,
+    order: 0,
+    createdAt: now,
+    updatedAt: now,
+    revision: 1,
+    contentHash: computeContentHash('Başlangıç metni'),
+  };
+  return { notebook, section, page };
+}
+
+describe('Cloud Sync Providers & 3-Way Sync Engine (Milestone 1)', () => {
+  beforeEach(async () => {
+    localStorage.clear();
+    await deleteDb();
+  });
+
+  it('pulls >1 MB GitHub Gist files via raw_url when truncated=true', async () => {
+    const largeContent = 'Türkçe içerik $\\text{Hisse başına kazanç}$ '.repeat(35000); // > 1.4 MB
+    expect(new TextEncoder().encode(largeContent).byteLength).toBeGreaterThan(1_000_000);
+
+    const { notebook, section, page } = makeBaseData();
+    const remoteVault: SyncVault = {
+      schemaVersion: 1,
+      deviceId: 'remote-dev',
+      exportedAt: 2000,
+      vaultRevision: 3,
+      notebooks: [notebook],
+      sections: [section],
+      pages: [{ ...page, content: largeContent, contentHash: computeContentHash(largeContent) }],
+      theme: {
+        appBackgroundColor: '#FAF7F0',
+        sidebarAccentColor: '#7719AA',
+        fontSizePx: 16,
+        lineWidthMode: 'comfortable',
+        updatedAt: 2000,
+        revision: 1,
+      },
+    };
+
+    const rawUrl = 'https://gist.githubusercontent.com/user/gist123/raw/defterim-vault.json';
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://api.github.com/gists/gist-123') {
+        return new Response(
+          JSON.stringify({
+            id: 'gist-123',
+            updated_at: '2026-12-26T12:00:00Z',
+            files: {
+              'defterim-vault.json': {
+                filename: 'defterim-vault.json',
+                truncated: true,
+                content: '{"truncated": true',
+                raw_url: rawUrl,
+              },
+            },
+          }),
+          { status: 200, headers: { ETag: '"etag-1"' } },
+        );
+      }
+      if (url === rawUrl) {
+        return new Response(JSON.stringify(remoteVault), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const provider = new GitHubGistProvider({
+      token: 'ghp_secret_token_never_leak',
+      gistId: 'gist-123',
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    const pulled = await provider.pull();
+    expect(pulled.vault).not.toBeNull();
+    expect(pulled.vault?.pages[0].content).toBe(largeContent);
+    expect(pulled.etag).toBe('"etag-1"');
+    expect(fetchMock).toHaveBeenCalledWith(rawUrl, expect.objectContaining({ method: 'GET' }));
+  });
+
+  it('chunks payloads >850 KB on GitHub Gist push and reassembles on pull without secrets', async () => {
+    const hugeContent = 'Makro İktisat $\\text{Oran} = 0{,}20 = \\%20$ '.repeat(30000); // > 1.2 MB
+    const { notebook, section, page } = makeBaseData();
+    const vaultToPush: SyncVault & { githubToken?: string; httpAuthToken?: string } = {
+      schemaVersion: 1,
+      deviceId: 'dev-1',
+      exportedAt: 5000,
+      vaultRevision: 2,
+      notebooks: [notebook],
+      sections: [section],
+      pages: [{ ...page, content: hugeContent, contentHash: computeContentHash(hugeContent) }],
+      theme: {
+        appBackgroundColor: '#FAF7F0',
+        sidebarAccentColor: '#7719AA',
+        fontSizePx: 16,
+        lineWidthMode: 'comfortable',
+        updatedAt: 5000,
+        revision: 1,
+      },
+      githubToken: 'ghp_SHOULD_BE_STRIPPED',
+      httpAuthToken: 'bearer_SHOULD_BE_STRIPPED',
+    };
+
+    let storedFiles: Record<string, { content: string }> = {};
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === 'https://api.github.com/gists' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as {
+          public: boolean;
+          files: Record<string, { content: string }>;
+        };
+        expect(body.public).toBe(false);
+        storedFiles = body.files;
+
+        // Verify no token ever appears in pushed files
+        const allSerialized = JSON.stringify(storedFiles);
+        expect(allSerialized).not.toContain('ghp_SHOULD_BE_STRIPPED');
+        expect(allSerialized).not.toContain('bearer_SHOULD_BE_STRIPPED');
+        expect(allSerialized).not.toContain('ghp_real_token');
+
+        return new Response(
+          JSON.stringify({ id: 'created-gist-99', files: storedFiles }),
+          { status: 201, headers: { ETag: '"etag-chunked"' } },
+        );
+      }
+      if (url === 'https://api.github.com/gists/created-gist-99' && init?.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            id: 'created-gist-99',
+            files: storedFiles,
+          }),
+          { status: 200, headers: { ETag: '"etag-chunked"' } },
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const provider = new GitHubGistProvider({
+      token: 'ghp_real_token',
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    const pushRes = await provider.push(vaultToPush);
+    expect(pushRes.remoteId).toBe('created-gist-99');
+    expect(storedFiles['defterim-manifest.json']).toBeDefined();
+    expect(storedFiles['defterim-part-0.json']).toBeDefined();
+    expect(storedFiles['defterim-part-1.json']).toBeDefined();
+
+    // Every single chunk must stay under 850 KB
+    const encoder = new TextEncoder();
+    for (const [name, file] of Object.entries(storedFiles)) {
+      expect(encoder.encode(file.content).byteLength).toBeLessThan(850 * 1024);
+      expect(name).toBeTruthy();
+    }
+
+    const pullRes = await provider.pull();
+    expect(pullRes.vault?.pages[0].content).toBe(hugeContent);
+  });
+
+  it('fast-forwards remote-only changes and creates Çakışma Kopyası on concurrent edits', async () => {
+    const storage = createDefterimStorage();
+    await storage.init();
+
+    const { notebook, section, page } = makeBaseData(1000);
+    await storage.saveNotebook(notebook);
+    await storage.saveSection(section);
+    const savedPage = await storage.savePage(page);
+
+    const baseHash = computeContentHash(page.content);
+    const syncConfig: SyncConfig = {
+      provider: 'http-sync',
+      httpEndpoint: 'https://sync.example.test/vault',
+      httpAuthToken: 'super-secret-http-token',
+      autoSyncIntervalMs: 60000,
+      lastSyncedRevision: 1,
+      lastSyncedHashes: {
+        [page.id]: baseHash,
+      },
+      lastEtag: '"v1"',
+    };
+    await storage.saveSyncConfig(syncConfig);
+
+    // Server state starts with remote-only edit (local still matches baseHash)
+    let remoteVault: SyncVault = {
+      schemaVersion: 1,
+      deviceId: 'other-device',
+      exportedAt: 2000,
+      vaultRevision: 2,
+      notebooks: [notebook],
+      sections: [section],
+      pages: [
+        {
+          ...savedPage,
+          content: 'Uzak cihazdan güncellenmiş metin',
+          updatedAt: 2000,
+          revision: 2,
+          contentHash: computeContentHash('Uzak cihazdan güncellenmiş metin'),
+        },
+      ],
+      theme: {
+        appBackgroundColor: '#FAF7F0',
+        sidebarAccentColor: '#7719AA',
+        fontSizePx: 16,
+        lineWidthMode: 'comfortable',
+        updatedAt: 1000,
+        revision: 1,
+      },
+    };
+    let currentEtag = '"v2"';
+    let lastPutBody = '';
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'GET') {
+        return new Response(JSON.stringify({ vault: remoteVault, etag: currentEtag }), {
+          status: 200,
+          headers: { ETag: currentEtag },
+        });
+      }
+      if (init?.method === 'PUT') {
+        const headers = init.headers as Record<string, string>;
+        expect(headers.Authorization).toBe('Bearer super-secret-http-token');
+        lastPutBody = String(init.body);
+        expect(lastPutBody).not.toContain('super-secret-http-token');
+        remoteVault = JSON.parse(lastPutBody) as SyncVault;
+        currentEtag = '"v3"';
+        return new Response(JSON.stringify({ remoteId: 'ok', etag: currentEtag }), {
+          status: 200,
+          headers: { ETag: currentEtag },
+        });
+      }
+      return new Response('Method Not Allowed', { status: 405 });
+    });
+
+    const syncService = createSyncService(storage, {
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    // 1) Remote-only change -> clean fast-forward, zero conflict copies!
+    localStorage.setItem(PENDING_SYNC_STORAGE_KEY, '1');
+    const res1 = await syncService.syncNow('manual');
+    expect(res1.conflicts).toHaveLength(0);
+    expect(res1.pulled).toBe(1);
+    expect(localStorage.getItem(PENDING_SYNC_STORAGE_KEY)).toBeNull();
+
+    const pagesAfterFf = await storage.getPages();
+    expect(pagesAfterFf).toHaveLength(1);
+    expect(pagesAfterFf[0].content).toBe('Uzak cihazdan güncellenmiş metin');
+
+    // 2) Now BOTH local and remote edit concurrently with different content
+    await storage.savePage({
+      ...pagesAfterFf[0],
+      content: 'Yerel eşzamanlı düzenleme (daha eski)',
+      updatedAt: 3000,
+    });
+
+    remoteVault = {
+      ...remoteVault,
+      vaultRevision: 3,
+      pages: [
+        {
+          ...remoteVault.pages[0],
+          content: 'Uzak eşzamanlı düzenleme (daha yeni)',
+          updatedAt: 4000,
+          contentHash: computeContentHash('Uzak eşzamanlı düzenleme (daha yeni)'),
+        },
+      ],
+    };
+
+    const res2 = await syncService.syncNow('manual');
+    expect(res2.conflicts).toHaveLength(1);
+    expect(res2.conflicts[0].conflictCopyTitle).toMatch(
+      /^Ders Notu \(Çakışma Kopyası - \d{4}-\d{2}-\d{2} \d{2}:\d{2}\)$/,
+    );
+
+    const pagesAfterConflict = await storage.getPages();
+    expect(pagesAfterConflict).toHaveLength(2);
+    const mainPage = pagesAfterConflict.find((p) => p.id === page.id);
+    const copyPage = pagesAfterConflict.find((p) => p.id === res2.conflicts[0].conflictCopyId);
+
+    expect(mainPage?.content).toBe('Uzak eşzamanlı düzenleme (daha yeni)');
+    expect(copyPage?.content).toBe('Yerel eşzamanlı düzenleme (daha eski)');
+    expect(copyPage?.sectionId).toBe(section.id);
+  });
+
+  it('propagates tombstone deletions and never exports auth tokens', async () => {
+    const storage = createDefterimStorage();
+    await storage.init();
+
+    const { notebook, section, page } = makeBaseData(1000);
+    await storage.saveNotebook(notebook);
+    await storage.saveSection(section);
+    const savedPage = await storage.savePage(page);
+
+    await storage.saveSyncConfig({
+      provider: 'http-sync',
+      httpEndpoint: 'https://sync.example.test/vault',
+      httpAuthToken: 'token-must-never-export',
+      githubToken: 'ghp-must-never-export',
+      autoSyncIntervalMs: 60000,
+      lastSyncedRevision: 1,
+      lastSyncedHashes: {
+        [page.id]: computeContentHash(page.content),
+      },
+    });
+
+    const exportedJson = await storage.getSyncConfig().then(() =>
+      createSyncService(storage).exportVaultJson(),
+    );
+    expect(exportedJson).not.toContain('token-must-never-export');
+    expect(exportedJson).not.toContain('ghp-must-never-export');
+
+    // Remote sends tombstone deletion for page-sync-1
+    const remoteVault: SyncVault = {
+      schemaVersion: 1,
+      deviceId: 'other-device',
+      exportedAt: 5000,
+      vaultRevision: 2,
+      notebooks: [notebook],
+      sections: [section],
+      pages: [
+        {
+          ...savedPage,
+          deletedAt: 4500,
+          updatedAt: 4500,
+        },
+      ],
+      theme: {
+        appBackgroundColor: '#FAF7F0',
+        sidebarAccentColor: '#7719AA',
+        fontSizePx: 16,
+        lineWidthMode: 'comfortable',
+        updatedAt: 1000,
+        revision: 1,
+      },
+    };
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'GET') {
+        return new Response(JSON.stringify(remoteVault), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const syncService = createSyncService(storage, {
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+    await syncService.syncNow('manual');
+
+    // Deleted page must not show up in active pages or search
+    expect(await storage.getPages()).toHaveLength(0);
+    expect(await storage.searchPages('Başlangıç')).toHaveLength(0);
+
+    // Still exists with deletedAt tombstone so it does not resurrect
+    const allWithDeleted = await storage.getPages(undefined, true);
+    expect(allWithDeleted).toHaveLength(1);
+    expect(allWithDeleted[0].deletedAt).toBe(4500);
+  });
+
+  it('HttpSyncProvider forwards If-Match header and surfaces 412 conflict errors', async () => {
+    const { notebook, section, page } = makeBaseData();
+    const vault: SyncVault = {
+      schemaVersion: 1,
+      deviceId: 'dev',
+      exportedAt: 1000,
+      vaultRevision: 1,
+      notebooks: [notebook],
+      sections: [section],
+      pages: [page],
+      theme: {
+        appBackgroundColor: '#FAF7F0',
+        sidebarAccentColor: '#7719AA',
+        fontSizePx: 16,
+        lineWidthMode: 'comfortable',
+        updatedAt: 1000,
+        revision: 1,
+      },
+    };
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['If-Match']).toBe('"old-etag"');
+      return new Response('Precondition Failed', { status: 412 });
+    });
+
+    const provider = new HttpSyncProvider({
+      endpoint: 'https://sync.example.test/vault',
+      authToken: 'secret',
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(provider.push(vault, '"old-etag"')).rejects.toThrow(/ETag/i);
+  });
+});

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Defterim" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/defterim_splash_bg</item>
+        <item name="android:statusBarColor">@color/defterim_accent</item>
+        <item name="android:navigationBarColor">@color/defterim_splash_bg</item>
+    </style>
+
+    <color name="defterim_accent">#7719AA</color>
+    <color name="defterim_splash_bg">#FAF7F0</color>
+</resources>
