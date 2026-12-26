@@ -15,6 +15,7 @@ import {
 } from '../editor/editorCommands';
 import { livePreviewExtension } from '../editor/livePreviewPlugin';
 import { renderMarkdownWithLatex } from '../editor/markdownRenderer';
+import { processSmartPaste } from '../editor/smartPaste';
 import { EditorToolbar } from './EditorToolbar';
 
 const programmaticSyncAnnotation = Annotation.define<boolean>();
@@ -537,6 +538,22 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         ...searchKeymap,
       ]),
       livePreviewExtension(),
+      EditorView.domEventHandlers({
+        paste(event, view) {
+          if (!event.clipboardData) return false;
+          const cleaned = processSmartPaste(event.clipboardData);
+          if (cleaned === null) return false;
+          event.preventDefault();
+          view.dispatch(
+            view.state.replaceSelection(cleaned),
+            {
+              scrollIntoView: true,
+              userEvent: 'input.paste',
+            },
+          );
+          return true;
+        },
+      }),
       EditorView.updateListener.of((update) => {
         if (!update.docChanged) return;
         const isProgrammatic = update.transactions.some((tr) =>

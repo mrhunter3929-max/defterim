@@ -21,6 +21,7 @@ import {
   Redo2,
   RotateCcw,
   Sigma,
+  Sparkles,
   SplitSquareHorizontal,
   Strikethrough,
   Table2,
@@ -32,6 +33,7 @@ import {
 import { TURKISH_LATEX_SNIPPETS } from '../constants/presets';
 import type { CanvasViewMode, Page, SaveState } from '../types/models';
 import {
+  formatDocumentOrSelection,
   insertBlockMath,
   insertCodeBlock,
   insertInlineMath,
@@ -371,6 +373,20 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             onClick={() => runCmd(insertBlockMath)}
           >
             <span>$$</span>
+          </button>
+
+          <button
+            type="button"
+            className="defterim-tool-btn defterim-tool-pill"
+            disabled={!canEdit}
+            title="Metni Düzenle (boşlukları ve formülleri toparla)"
+            aria-label="Metni Düzenle"
+            data-testid="clean-format-btn"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => runCmd(formatDocumentOrSelection)}
+          >
+            <Sparkles size={14} />
+            <span className="defterim-hide-sm">Metni Düzenle</span>
           </button>
 
           <div className="defterim-snippet-dropdown" ref={snippetMenuRef}>

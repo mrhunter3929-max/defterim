@@ -1,6 +1,7 @@
 import { redo, undo } from '@codemirror/commands';
 import { EditorSelection, type ChangeSpec } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
+import { cleanMarkdownSpacing } from './smartPaste';
 
 export function applyWrapSyntax(
   view: EditorView,
@@ -318,4 +319,27 @@ export function redoCmd(view: EditorView): boolean {
   const ok = redo(view);
   view.focus();
   return ok;
+}
+
+export function formatDocumentOrSelection(view: EditorView): boolean {
+  const { state } = view;
+  const sel = state.selection.main;
+  const hasSelection = sel.to > sel.from;
+  const from = hasSelection ? sel.from : 0;
+  const to = hasSelection ? sel.to : state.doc.length;
+  const original = state.sliceDoc(from, to);
+  const cleaned = cleanMarkdownSpacing(original);
+
+  if (cleaned === original) {
+    view.focus();
+    return false;
+  }
+
+  view.dispatch({
+    changes: { from, to, insert: cleaned },
+    scrollIntoView: true,
+    userEvent: 'input.format',
+  });
+  view.focus();
+  return true;
 }
