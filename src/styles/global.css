@@ -325,3 +325,214 @@ button {
     transform: translateX(0);
   }
 }
+
+/* Mobil Telefon Ekran Oranları (Tek satır kompakt üst çubuk ve kaydırılabilir şerit) */
+@media (max-width: 768px) {
+  :root {
+    --topbar-height: 44px;
+    --ribbon-height: 38px;
+  }
+
+  .defterim-topbar-row {
+    padding: 0 8px !important;
+    gap: 5px !important;
+  }
+
+  .defterim-topbar-row [data-testid="save-status-badge"] {
+    padding: 4px 7px !important;
+  }
+
+  .defterim-topbar-row [data-testid="open-bg-picker-button"],
+  .defterim-topbar-row [data-testid="sync-now-button"],
+  .defterim-topbar-row [data-testid="open-sync-settings-button"] {
+    height: 30px !important;
+    padding: 0 7px !important;
+    gap: 4px !important;
+  }
+
+  .defterim-ribbon {
+    flex-wrap: nowrap !important;
+    padding: 3px 6px !important;
+    gap: 4px !important;
+    min-height: 38px !important;
+  }
+
+  .defterim-ribbon-scroll {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    flex: 1 1 auto !important;
+    gap: 2px !important;
+  }
+
+  .defterim-ribbon-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .defterim-ribbon[data-view-mode='read'] .defterim-ribbon-scroll {
+    display: none !important;
+  }
+
+  .defterim-ribbon-right {
+    flex-wrap: nowrap !important;
+    flex-shrink: 0 !important;
+    gap: 4px !important;
+  }
+
+  .defterim-mobile-hide-dup {
+    display: none !important;
+  }
+
+  .defterim-split-tab {
+    display: none !important;
+  }
+
+  .defterim-tool-btn {
+    height: 28px !important;
+    min-width: 28px !important;
+    padding: 0 5px !important;
+    font-size: 0.78rem !important;
+  }
+
+  .defterim-tool-pill {
+    padding: 0 6px !important;
+  }
+
+  .defterim-view-tab {
+    height: 26px !important;
+    padding: 0 6px !important;
+    font-size: 0.74rem !important;
+  }
+
+  .defterim-editor-scroll {
+    padding: 0.65rem 0.75rem 2.5rem !important;
+  }
+
+  .defterim-page-header {
+    padding-bottom: 0.5rem !important;
+    margin-bottom: 0.65rem !important;
+  }
+
+  .defterim-title-input {
+    font-size: 1.32rem !important;
+  }
+
+  .defterim-page-meta {
+    font-size: 0.72rem !important;
+    gap: 0.4rem !important;
+  }
+
+  .defterim-cm-mount {
+    min-height: 240px !important;
+  }
+}
+
+@media (max-width: 480px) {
+  .defterim-brand-text {
+    display: none !important;
+  }
+
+  .defterim-save-label-text {
+    display: none !important;
+  }
+}
+
+/* PDF Baskı Görünümü */
+.defterim-print-sheet {
+  display: none;
+}
+
+.defterim-print-header {
+  border-bottom: 1.5px solid #D1D5DB;
+  padding-bottom: 10px;
+  margin-bottom: 18px;
+}
+
+.defterim-print-title {
+  margin: 0 0 4px 0;
+  font-size: 20pt;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #111827;
+}
+
+.defterim-print-meta {
+  font-size: 9.5pt;
+  color: #6B7280;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm 14mm 16mm 14mm;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+    color: #111827 !important;
+  }
+
+  .defterim-shell {
+    display: none !important;
+  }
+
+  .defterim-print-sheet {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #FFFFFF !important;
+    color: #111827 !important;
+    --text-primary: #111827;
+    --text-secondary: #374151;
+    --text-muted: #6B7280;
+    --katex-ink: #111827;
+    --border-subtle: #D1D5DB;
+    --border-strong: #9CA3AF;
+    --code-bg: #F3F4F6;
+    --table-header-bg: #F3F4F6;
+    --blockquote-bg: #F9FAFB;
+    --accent-color: #7719AA;
+    font-size: 11pt;
+    line-height: 1.55;
+  }
+
+  .defterim-print-sheet .katex,
+  .defterim-print-sheet .katex-display {
+    color: #111827 !important;
+    overflow: visible !important;
+  }
+
+  .defterim-print-sheet .katex-display,
+  .defterim-print-sheet pre,
+  .defterim-print-sheet blockquote,
+  .defterim-print-sheet tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .defterim-print-sheet h1,
+  .defterim-print-sheet h2,
+  .defterim-print-sheet h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .defterim-print-sheet table {
+    display: table !important;
+    width: 100% !important;
+    overflow: visible !important;
+    border-collapse: collapse !important;
+  }
+
+  .defterim-print-sheet pre {
+    white-space: pre-wrap !important;
+    overflow: visible !important;
+  }
+}

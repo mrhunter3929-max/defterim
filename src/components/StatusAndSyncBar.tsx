@@ -203,7 +203,7 @@ export const StatusAndSyncBar: React.FC<StatusAndSyncBarProps> = ({
             >
               Σ
             </span>
-            <span style={{ fontWeight: 700, flexShrink: 0 }}>Defterim</span>
+            <span className="defterim-brand-text" style={{ fontWeight: 700, flexShrink: 0 }}>Defterim</span>
             {activeNotebookTitle && (
               <span
                 className="defterim-hide-mobile"
@@ -243,7 +243,7 @@ export const StatusAndSyncBar: React.FC<StatusAndSyncBarProps> = ({
             }}
           >
             {badge.icon}
-            <span>{badge.label}</span>
+            <span className="defterim-save-label-text">{badge.label}</span>
           </div>
 
           <div
@@ -293,7 +293,6 @@ export const StatusAndSyncBar: React.FC<StatusAndSyncBarProps> = ({
           <button
             type="button"
             data-testid="open-bg-picker-button"
-            className="defterim-hide-sm"
             title="Arka Plan ve Görünüm"
             aria-label="Arka Plan ve Görünüm"
             onClick={onOpenBackgroundPicker}

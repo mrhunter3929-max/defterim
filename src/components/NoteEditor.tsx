@@ -473,6 +473,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   onViewModeChange,
   onImportMd,
   onExportMd,
+  onExportPdf,
   onOpenBackgroundPicker,
 }) => {
   const cmContainerRef = useRef<HTMLDivElement | null>(null);
@@ -658,6 +659,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         onViewModeChange={onViewModeChange}
         onImportMd={onImportMd}
         onExportMd={onExportMd}
+        onExportPdf={onExportPdf}
         onOpenBackgroundPicker={onOpenBackgroundPicker}
         onResetPageBackground={
           page?.backgroundColor

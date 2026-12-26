@@ -11,6 +11,7 @@ import {
   Download,
   Eye,
   FileCode2,
+  FileDown,
   Italic,
   List,
   ListOrdered,
@@ -58,6 +59,7 @@ export interface EditorToolbarProps {
   onViewModeChange: (mode: CanvasViewMode) => void;
   onImportMd: (file: File) => void;
   onExportMd: (page: Page) => void;
+  onExportPdf?: (page: Page) => void;
   onOpenBackgroundPicker: () => void;
   onResetPageBackground?: () => void;
 }
@@ -102,6 +104,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   onViewModeChange,
   onImportMd,
   onExportMd,
+  onExportPdf,
   onOpenBackgroundPicker,
   onResetPageBackground,
 }) => {
@@ -149,7 +152,11 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   };
 
   return (
-    <header className="defterim-ribbon" aria-label="Editör araç çubuğu">
+    <header
+      className="defterim-ribbon"
+      aria-label="Editör araç çubuğu"
+      data-view-mode={viewMode}
+    >
       <div className="defterim-ribbon-scroll">
         {/* Geri Al / Yinele */}
         <div className="defterim-ribbon-group" role="group" aria-label="Geçmiş">
@@ -405,9 +412,9 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
         </div>
       </div>
 
-      {/* Sağ Taraf: Arka Plan, İçe/Dışa Aktar, Görünüm ve Kayıt Durumu */}
+      {/* Sağ Taraf: Arka Plan, İçe/Dışa Aktar, PDF, Görünüm ve Kayıt Durumu */}
       <div className="defterim-ribbon-right">
-        <div className="defterim-ribbon-group">
+        <div className="defterim-ribbon-group defterim-mobile-hide-dup">
           <button
             type="button"
             className="defterim-tool-btn defterim-tool-pill"
@@ -469,6 +476,20 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
           >
             <Download size={15} />
           </button>
+          {onExportPdf && (
+            <button
+              type="button"
+              className="defterim-tool-btn defterim-tool-pill"
+              disabled={!page}
+              onClick={() => page && onExportPdf(page)}
+              title="PDF Olarak Kaydet / Yazdır"
+              aria-label="PDF Olarak Kaydet"
+              data-testid="export-pdf-btn"
+            >
+              <FileDown size={15} />
+              <span>PDF</span>
+            </button>
+          )}
         </div>
 
         <div className="defterim-view-switcher" role="tablist" aria-label="Editör görünüm modu">
@@ -487,7 +508,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             type="button"
             role="tab"
             aria-selected={viewMode === 'split'}
-            className={`defterim-view-tab ${viewMode === 'split' ? 'is-active' : ''}`}
+            className={`defterim-view-tab defterim-split-tab ${viewMode === 'split' ? 'is-active' : ''}`}
             onClick={() => onViewModeChange('split')}
             title="Bölünmüş Görünüm (Editör + Önizleme)"
           >
@@ -508,7 +529,7 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
         </div>
 
         <div
-          className={`defterim-save-badge tone-${saveMeta.tone}`}
+          className={`defterim-save-badge defterim-mobile-hide-dup tone-${saveMeta.tone}`}
           role="status"
           aria-live="polite"
           data-testid="save-state-badge"

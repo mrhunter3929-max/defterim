@@ -109,3 +109,40 @@ export const exportMarkdownFile: ExportMarkdownFileFn = (page: Page): void => {
     URL.revokeObjectURL(objectUrl);
   }, 1000);
 };
+
+export function sanitizePdfJobTitle(rawTitle: string): string {
+  const cleaned = rawTitle
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\.+$/, '');
+  return cleaned.length > 0 ? cleaned : 'Adsız Not';
+}
+
+export function exportNoteToPdf(page: Page): void {
+  const title = sanitizePdfJobTitle(page.title || 'Adsız Not');
+
+  if (typeof window !== 'undefined' && typeof window.AndroidBridge?.exportPdf === 'function') {
+    window.AndroidBridge.exportPdf(title);
+    return;
+  }
+
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+
+  const previousTitle = document.title;
+  document.title = title;
+
+  let restored = false;
+  const restoreTitle = () => {
+    if (restored) return;
+    restored = true;
+    document.title = previousTitle;
+    window.removeEventListener('afterprint', restoreTitle);
+  };
+
+  window.addEventListener('afterprint', restoreTitle);
+  window.print();
+  window.setTimeout(restoreTitle, 1500);
+}

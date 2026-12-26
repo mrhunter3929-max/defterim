@@ -71,6 +71,7 @@ export interface NoteEditorProps {
   onViewModeChange: (mode: CanvasViewMode) => void;
   onImportMd: (file: File) => void;
   onExportMd: (page: Page) => void;
+  onExportPdf?: (page: Page) => void;
   onOpenBackgroundPicker: () => void;
 }
 

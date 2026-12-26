@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.provider.MediaStore
 import android.util.Base64
 import android.view.ViewGroup
@@ -421,6 +423,28 @@ class MainActivity : AppCompatActivity() {
 
             runOnUiThread {
                 launchSaveDocumentOrFallback(safeName, resolvedMime, bytes)
+            }
+        }
+
+        @JavascriptInterface
+        fun exportPdf(jobName: String) {
+            val safeName = jobName.ifBlank { "Defterim-Not" }
+            runOnUiThread {
+                try {
+                    val printManager = getSystemService(Context.PRINT_SERVICE) as PrintManager
+                    val printAdapter = webView.createPrintDocumentAdapter(safeName)
+                    val attributes = PrintAttributes.Builder()
+                        .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                        .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                        .build()
+                    printManager.print(safeName, printAdapter, attributes)
+                } catch (e: Exception) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "PDF dışa aktarma başlatılamadı: ${e.localizedMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }
 

@@ -10,7 +10,8 @@ import {
   createDefterimStorage,
   ensureStarterSeed,
 } from './storage/db';
-import { exportMarkdownFile, importMarkdownFile } from './storage/importExport';
+import { exportMarkdownFile, exportNoteToPdf, importMarkdownFile } from './storage/importExport';
+import { renderMarkdownWithLatex } from './editor/markdownRenderer';
 import { createSaveManager, type SaveManager } from './storage/persistence';
 import { createSyncService } from './sync/syncEngine';
 import type { StorageService, SyncService } from './types/contracts';
@@ -77,6 +78,11 @@ export const App: React.FC = () => {
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [canInstallPwa, setCanInstallPwa] = useState(false);
   const [isStandalonePwa, setIsStandalonePwa] = useState(false);
+  const [printSnapshot, setPrintSnapshot] = useState<{
+    title: string;
+    updatedAt: number;
+    html: string;
+  } | null>(null);
 
   const refreshFromStorage = useCallback(async (preferredPageId?: string | null) => {
     const storage = storageRef.current;
@@ -704,7 +710,34 @@ export const App: React.FC = () => {
     [activePageId, refreshFromStorage]
   );
 
+  const handleExportPdf = useCallback((page: Page) => {
+    setPrintSnapshot({
+      title: page.title || 'Adsız Not',
+      updatedAt: page.updatedAt,
+      html: renderMarkdownWithLatex(page.content),
+    });
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        exportNoteToPdf(page);
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    const onBeforePrint = () => {
+      if (!activePage) return;
+      setPrintSnapshot({
+        title: activePage.title || 'Adsız Not',
+        updatedAt: activePage.updatedAt,
+        html: renderMarkdownWithLatex(activePage.content),
+      });
+    };
+    window.addEventListener('beforeprint', onBeforePrint);
+    return () => window.removeEventListener('beforeprint', onBeforePrint);
+  }, [activePage]);
+
   return (
+    <>
     <div className="defterim-shell" data-testid="defterim-app">
       <style>{`
         @keyframes defterimSpin {
@@ -874,6 +907,7 @@ export const App: React.FC = () => {
                 void handleImportSingleMd(file);
               }}
               onExportMd={exportMarkdownFile}
+              onExportPdf={handleExportPdf}
               onOpenBackgroundPicker={() => setIsBgPickerOpen(true)}
             />
           )}
@@ -903,6 +937,31 @@ export const App: React.FC = () => {
         onImportVaultJson={handleImportVaultJson}
       />
     </div>
+
+    <div
+      className="defterim-print-sheet note-prose"
+      data-testid="pdf-print-sheet"
+      aria-hidden="true"
+    >
+      {printSnapshot && (
+        <>
+          <div className="defterim-print-header">
+            <h1 className="defterim-print-title">{printSnapshot.title}</h1>
+            <div className="defterim-print-meta">
+              {new Intl.DateTimeFormat('tr-TR', {
+                day: '2-digit',
+                month: 'long',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              }).format(new Date(printSnapshot.updatedAt))}
+            </div>
+          </div>
+          <div dangerouslySetInnerHTML={{ __html: printSnapshot.html }} />
+        </>
+      )}
+    </div>
+    </>
   );
 };
 
