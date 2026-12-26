@@ -343,3 +343,65 @@ export function formatDocumentOrSelection(view: EditorView): boolean {
   view.focus();
   return true;
 }
+
+export function oneNoteSelectAll(view: EditorView): boolean {
+  const { doc, selection } = view.state;
+  const sel = selection.main;
+
+  if (doc.length === 0) {
+    return true;
+  }
+
+  if (sel.from === 0 && sel.to === doc.length) {
+    return true;
+  }
+
+  const curLine = doc.lineAt(sel.from);
+  const lineFrom = curLine.from;
+  const lineTo = curLine.to;
+
+  // 1st press: select current line
+  if (
+    curLine.text.length > 0 &&
+    (sel.from > lineFrom || sel.to < lineTo) &&
+    sel.to <= lineTo
+  ) {
+    view.dispatch({
+      selection: EditorSelection.range(lineFrom, lineTo),
+      scrollIntoView: false,
+    });
+    return true;
+  }
+
+  // 2nd press: select contiguous non-empty block around current line
+  let startLineNum = curLine.number;
+  while (startLineNum > 1 && doc.line(startLineNum - 1).text.trim().length > 0) {
+    startLineNum -= 1;
+  }
+
+  let endLineNum = curLine.number;
+  while (endLineNum < doc.lines && doc.line(endLineNum + 1).text.trim().length > 0) {
+    endLineNum += 1;
+  }
+
+  const blockFrom = doc.line(startLineNum).from;
+  const blockTo = doc.line(endLineNum).to;
+
+  if (
+    (blockFrom < sel.from || blockTo > sel.to) &&
+    (blockFrom > 0 || blockTo < doc.length)
+  ) {
+    view.dispatch({
+      selection: EditorSelection.range(blockFrom, blockTo),
+      scrollIntoView: false,
+    });
+    return true;
+  }
+
+  // 3rd press: select entire note
+  view.dispatch({
+    selection: EditorSelection.range(0, doc.length),
+    scrollIntoView: false,
+  });
+  return true;
+}

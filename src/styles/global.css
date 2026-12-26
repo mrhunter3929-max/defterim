@@ -109,21 +109,26 @@ button {
 }
 
 .note-prose h1 {
-  font-size: 1.85em;
+  font-size: 1.8em;
+  color: var(--heading-1);
   border-bottom: 1px solid var(--border-subtle);
   padding-bottom: 0.25em;
 }
 
 .note-prose h2 {
-  font-size: 1.45em;
+  font-size: 1.42em;
+  color: var(--heading-2);
 }
 
 .note-prose h3 {
-  font-size: 1.2em;
+  font-size: 1.18em;
+  color: var(--heading-3);
 }
 
 .note-prose h4 {
   font-size: 1.05em;
+  color: var(--heading-4);
+  font-style: italic;
 }
 
 .note-prose p {
@@ -132,7 +137,7 @@ button {
 
 .note-prose ul,
 .note-prose ol {
-  margin: 0.65em 0;
+  margin: 0.45em 0;
   padding-left: 1.6em;
 }
 
@@ -499,6 +504,10 @@ button {
     --table-header-bg: #F3F4F6;
     --blockquote-bg: #F9FAFB;
     --accent-color: #7719AA;
+    --heading-1: #1E4E79;
+    --heading-2: #2E75B5;
+    --heading-3: #3B82C4;
+    --heading-4: #4A6FA5;
     font-size: 11pt;
     line-height: 1.55;
   }

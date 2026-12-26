@@ -588,16 +588,21 @@ const livePreviewTheme = EditorView.theme({
   },
   '.cm-defterim-h1': {
     fontSize: '1.75em',
+    color: 'var(--heading-1)',
     borderBottom: '1px solid var(--border-subtle)',
   },
   '.cm-defterim-h2': {
     fontSize: '1.4em',
+    color: 'var(--heading-2)',
   },
   '.cm-defterim-h3': {
     fontSize: '1.18em',
+    color: 'var(--heading-3)',
   },
   '.cm-defterim-h4': {
     fontSize: '1.04em',
+    color: 'var(--heading-4)',
+    fontStyle: 'italic',
   },
   '.cm-defterim-blockquote-line': {
     borderLeft: '4px solid var(--accent-color)',

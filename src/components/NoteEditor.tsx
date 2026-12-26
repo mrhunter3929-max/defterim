@@ -10,6 +10,7 @@ import type { NoteEditorProps } from '../types/contracts';
 import {
   insertBlockMath,
   insertInlineMath,
+  oneNoteSelectAll,
   toggleBold,
   toggleItalic,
 } from '../editor/editorCommands';
@@ -517,6 +518,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       EditorView.lineWrapping,
       keymap.of([
         {
+          key: 'Mod-a',
+          run: (v) => oneNoteSelectAll(v),
+        },
+        {
           key: 'Mod-b',
           run: (v) => toggleBold(v),
         },
@@ -750,6 +755,19 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 <article
                   className="defterim-read-pane note-prose"
                   data-testid="markdown-preview-pane"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+                      e.preventDefault();
+                      const selection = window.getSelection();
+                      if (selection) {
+                        const range = document.createRange();
+                        range.selectNodeContents(e.currentTarget);
+                        selection.removeAllRanges();
+                        selection.addRange(range);
+                      }
+                    }
+                  }}
                   // Sanitized via DOMPurify in renderMarkdownWithLatex + KaTeX trust: false
                   dangerouslySetInnerHTML={{ __html: renderedHtml }}
                 />
