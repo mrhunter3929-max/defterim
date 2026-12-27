@@ -1040,7 +1040,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           <Search size={14} className="defterim-find-icon" aria-hidden="true" />
           <input
             ref={findInputRef}
-            type="search"
+            type="text"
+            autoComplete="off"
             data-testid="in-note-find-input"
             className="defterim-find-input"
             placeholder="Bu notta bul..."

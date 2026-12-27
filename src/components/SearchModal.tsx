@@ -109,7 +109,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             <Search size={18} className="defterim-search-icon" aria-hidden="true" />
             <input
               ref={inputRef}
-              type="search"
+              type="text"
               data-testid="global-search-input"
               className="defterim-search-input"
               placeholder="Tüm notlarda ara... (ör. amortisman, 128, bilanço)"
