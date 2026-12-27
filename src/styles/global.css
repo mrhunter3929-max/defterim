@@ -1003,6 +1003,27 @@ mark.defterim-search-mark.is-active {
   cursor: not-allowed;
 }
 
+.defterim-find-close-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.defterim-find-close-btn:hover {
+  background: var(--bg-hover);
+}
+
 /* PDF Modal İçeriği */
 .defterim-pdf-modal-body {
   padding: 14px 16px;

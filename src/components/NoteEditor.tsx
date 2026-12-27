@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import 'katex/dist/katex.min.css';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
-import { search, searchKeymap } from '@codemirror/search';
 import { Annotation, EditorState, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { ChevronDown, ChevronUp, FileDown, FileText, Search, Upload, X } from 'lucide-react';
@@ -590,9 +589,18 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const activePageIdRef = useRef<string | null>(page?.id ?? null);
   const lastSyncedPageIdRef = useRef<string | null>(null);
   const onContentChangeRef = useRef(onContentChange);
+  const openFindBarRef = useRef<() => void>(() => {});
 
   activePageIdRef.current = page?.id ?? null;
   onContentChangeRef.current = onContentChange;
+  openFindBarRef.current = () => {
+    if (!activePageIdRef.current) return;
+    setIsFindOpen(true);
+    window.setTimeout(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    }, 10);
+  };
 
   const [debouncedContent, setDebouncedContent] = useState<string>(page?.content ?? '');
   const debouncedPageIdRef = useRef<string | null>(page?.id ?? null);
@@ -619,9 +627,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     () => [
       history(),
       markdown(),
-      search(),
       EditorView.lineWrapping,
       keymap.of([
+        {
+          key: 'Mod-f',
+          run: () => {
+            openFindBarRef.current();
+            return true;
+          },
+        },
         {
           key: 'Mod-a',
           run: (v) => oneNoteSelectAll(v),
@@ -645,7 +659,6 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         indentWithTab,
         ...defaultKeymap,
         ...historyKeymap,
-        ...searchKeymap,
       ]),
       livePreviewExtension(),
       EditorView.domEventHandlers({
@@ -796,12 +809,44 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const safeFindIndex = findMatches.length > 0 ? findActiveIndex % findMatches.length : 0;
 
+  const clearReadPaneSearchMarks = () => {
+    const article = readPaneRef.current;
+    if (!article) return;
+    const oldMarks = article.querySelectorAll('mark.defterim-search-mark');
+    oldMarks.forEach((mark) => {
+      const parent = mark.parentNode;
+      if (!parent) return;
+      parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
+      parent.normalize();
+    });
+  };
+
   const closeFindBar = () => {
+    clearReadPaneSearchMarks();
+    const view = editorViewRef.current;
+    if (view && view.state.selection.main.from !== view.state.selection.main.to) {
+      view.dispatch({
+        selection: { anchor: view.state.selection.main.head },
+      });
+    }
     setIsFindOpen(false);
     setFindQuery('');
     setFindActiveIndex(0);
     onClearFind?.();
   };
+
+  // Allow pressing Escape from anywhere on the page to close the find bar and clear highlights
+  useEffect(() => {
+    if (!isFindOpen) return;
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        closeFindBar();
+      }
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [isFindOpen]);
 
   // Clear DOM search marks in read pane when closed or query empty
   useEffect(() => {
@@ -879,7 +924,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (allMarks.length > 0) {
       const targetMark = allMarks[safeFindIndex % allMarks.length];
       targetMark.classList.add('is-active');
-      if (viewMode === 'read') {
+      if (viewMode === 'read' && typeof targetMark.scrollIntoView === 'function') {
         targetMark.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }
@@ -1039,12 +1084,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           </button>
           <button
             type="button"
-            className="defterim-find-btn"
-            aria-label="Bulma çubuğunu kapat"
-            title="Kapat (Esc)"
+            className="defterim-find-close-btn"
+            data-testid="in-note-find-close-btn"
+            aria-label="Aramayı kapat ve vurguları temizle"
+            title="Aramayı kapat ve sarı vurguları temizle (Esc)"
             onClick={closeFindBar}
           >
-            <X size={15} />
+            <X size={14} />
+            <span>Kapat</span>
           </button>
         </div>
       )}

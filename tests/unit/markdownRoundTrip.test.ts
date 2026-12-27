@@ -207,4 +207,93 @@ describe('markdownRenderer', () => {
     });
     container.remove();
   });
+
+  it('highlights matches in read mode, clears all highlights on Kapat/Escape, and never mounts .cm-search', () => {
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const samplePage: Page = {
+      id: 'p-find',
+      sectionId: 's1',
+      title: 'Arama Testi',
+      content: 'Finansal Yönetim dersinde bilanço ve Bilanço analizi yapılır.',
+      pinned: false,
+      order: 0,
+      createdAt: 1000,
+      updatedAt: 1000,
+      revision: 1,
+      contentHash: 'hf',
+    };
+
+    const onClearFind = vi.fn();
+
+    const renderEditor = (nonce: number, mode: 'read' | 'live' = 'read') => {
+      act(() => {
+        root.render(
+          React.createElement(NoteEditor, {
+            page: samplePage,
+            backgroundColor: '#FAF7F0',
+            fontSizePx: 16,
+            lineWidthMode: 'comfortable',
+            saveState: 'saved_local',
+            viewMode: mode,
+            findRequest: { query: 'bilanco', matchIndex: 0, nonce },
+            onClearFind,
+            onContentChange: vi.fn(),
+            onTitleChange: vi.fn(),
+            onBackgroundChange: vi.fn(),
+            onViewModeChange: vi.fn(),
+            onImportMd: vi.fn(),
+            onExportMd: vi.fn(),
+            onOpenBackgroundPicker: vi.fn(),
+          }),
+        );
+      });
+    };
+
+    // 1. Read mode highlight + Kapat button clears 100% of marks
+    renderEditor(1, 'read');
+    expect(container.querySelector('[data-testid="in-note-find-bar"]')).not.toBeNull();
+    expect(container.querySelectorAll('mark.defterim-search-mark').length).toBe(2);
+    expect(container.querySelector('.cm-search')).toBeNull();
+
+    const closeBtn = container.querySelector('[data-testid="in-note-find-close-btn"]') as HTMLButtonElement;
+    expect(closeBtn).not.toBeNull();
+    expect(closeBtn.textContent).toContain('Kapat');
+
+    act(() => {
+      closeBtn.click();
+    });
+    expect(container.querySelector('[data-testid="in-note-find-bar"]')).toBeNull();
+    expect(container.querySelectorAll('mark.defterim-search-mark').length).toBe(0);
+    expect(onClearFind).toHaveBeenCalledTimes(1);
+
+    // 2. Escape from anywhere on window clears marks & closes bar
+    renderEditor(2, 'read');
+    expect(container.querySelectorAll('mark.defterim-search-mark').length).toBe(2);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('[data-testid="in-note-find-bar"]')).toBeNull();
+    expect(container.querySelectorAll('mark.defterim-search-mark').length).toBe(0);
+    expect(onClearFind).toHaveBeenCalledTimes(2);
+
+    // 3. Ctrl+F in live mode never mounts CodeMirror built-in .cm-search
+    renderEditor(3, 'live');
+    const cmEl = container.querySelector('.cm-content');
+    expect(cmEl).not.toBeNull();
+    act(() => {
+      cmEl!.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('.cm-search')).toBeNull();
+    expect(container.querySelector('[data-testid="in-note-find-bar"]')).not.toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
 });
