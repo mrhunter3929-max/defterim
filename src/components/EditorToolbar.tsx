@@ -64,6 +64,8 @@ export interface EditorToolbarProps {
   onExportPdf?: (page: Page) => void;
   onOpenBackgroundPicker: () => void;
   onResetPageBackground?: () => void;
+  autoFixPaste?: boolean;
+  onToggleAutoFixPaste?: () => void;
 }
 
 const SAVE_STATE_META: Record<
@@ -109,6 +111,8 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
   onExportPdf,
   onOpenBackgroundPicker,
   onResetPageBackground,
+  autoFixPaste = true,
+  onToggleAutoFixPaste,
 }) => {
   const [snippetsOpen, setSnippetsOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -388,6 +392,36 @@ export const EditorToolbar: React.FC<EditorToolbarProps> = ({
             <Sparkles size={14} />
             <span className="defterim-hide-sm">Metni Düzenle</span>
           </button>
+
+          {onToggleAutoFixPaste && (
+            <button
+              type="button"
+              className="defterim-tool-btn defterim-tool-pill"
+              aria-pressed={autoFixPaste}
+              title="Yapıştırırken ders notu bozulmalarını (başlık, tablo, madde, [Denklem], kalın metin) otomatik düzelt"
+              aria-label={`Otomatik Yapıştırma Düzeltici: ${autoFixPaste ? 'Açık' : 'Kapalı'}`}
+              data-testid="toggle-auto-fix-paste"
+              style={
+                autoFixPaste
+                  ? {
+                      borderColor: 'var(--accent-color)',
+                      backgroundColor: 'color-mix(in srgb, var(--accent-color) 12%, var(--bg-elevated))',
+                      color: 'var(--accent-color)',
+                      fontWeight: 600,
+                    }
+                  : {
+                      opacity: 0.72,
+                    }
+              }
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onToggleAutoFixPaste}
+            >
+              <span className="defterim-hide-sm">
+                Oto Düzelt: {autoFixPaste ? 'Açık' : 'Kapalı'}
+              </span>
+              <span style={{ display: 'none' }}>{autoFixPaste ? 'Açık' : 'Kapalı'}</span>
+            </button>
+          )}
 
           <div className="defterim-snippet-dropdown" ref={snippetMenuRef}>
             <button

@@ -1,6 +1,139 @@
 const INVISIBLE_CHARS_RE = /[\u200B-\u200F\uFEFF\u00AD]/g;
 const LINE_BREAK_RE = /\r\n?|\u2028|\u2029|\u000B/g;
 const UNICODE_BULLET_RE = /^([ \t]*)[•▪◦‣●○❖➢➤]\s+/;
+const STANDALONE_BULLET_RE = /^[ \t]*[•▪◦‣●○❖➢➤][ \t]*$/;
+const STANDALONE_NUMBER_RE = /^[ \t]*(\d+[.)])[ \t]*$/;
+const ONENOTE_FOOTER_RE = /^[ \t]*Ana içeriğe atla[ \t]*$/i;
+const MATH_DUP_ASCII_RE = /([\u{1D400}-\u{1D7FF}])\1([A-Za-z])/gu;
+const MATH_SINGLE_CHAR_RE = /[\u{1D400}-\u{1D7FF}]/gu;
+
+function normalizeTurkishEquationDiacritics(text: string): string {
+  if (!/[\u00A8\u00B8\u02D9\u02D8]/.test(text)) {
+    return text;
+  }
+  const normalized = text
+    .replace(/([A-Za-z])\u00A8/g, '$1\u0308')
+    .replace(/([A-Za-z])\u02D9/g, '$1\u0307')
+    .replace(/([A-Za-z])\u02D8/g, '$1\u0306')
+    .replace(/([CcSs])\u00B8 ?/g, '$1\u0327');
+  return typeof normalized.normalize === 'function' ? normalized.normalize('NFC') : normalized;
+}
+
+function convertTabTableBlock(rows: string[]): string {
+  const splitRows = rows.map((r) =>
+    r.split('\t').map((cell) => cell.trim().replace(/\|/g, '\\|')),
+  );
+  const colCount = Math.max(...splitRows.map((r) => r.length));
+  if (colCount < 2) return rows.join('\n');
+  const pad = (r: string[]) => {
+    const out = r.slice();
+    while (out.length < colCount) out.push('');
+    return out;
+  };
+  const header = pad(splitRows[0]);
+  const sep = Array.from({ length: colCount }, () => '---');
+  const body = splitRows.slice(1).map(pad);
+  return [
+    `| ${header.join(' | ')} |`,
+    `| ${sep.join(' | ')} |`,
+    ...body.map((r) => `| ${r.join(' | ')} |`),
+  ].join('\n');
+}
+
+export function autoFixLectureNoteArtifacts(text: string): string {
+  if (!text) return '';
+
+  // 1. Normalize OneNote PDF spacing diacritics & equation artifacts
+  let out = normalizeTurkishEquationDiacritics(text);
+  out = out.replace(/\[Denklem\]\s*/g, '');
+  out = out.replace(/𝐶[∗*]𝐶\^\s*\*\s*𝐶[∗*]/g, 'C*');
+  out = out.replace(/∗/g, '*');
+  out = out.replace(MATH_DUP_ASCII_RE, (_full, mathChar: string, asciiChar: string) => {
+    const norm = mathChar.normalize('NFKC');
+    return norm === asciiChar ? asciiChar : `${norm}${asciiChar}`;
+  });
+  out = out.replace(MATH_SINGLE_CHAR_RE, (mathChar: string) => mathChar.normalize('NFKC'));
+
+  // 2. Strip OneNote/web footer lines
+  out = out
+    .split('\n')
+    .filter((line) => !ONENOTE_FOOTER_RE.test(line))
+    .join('\n');
+
+  // 3. Merge adjacent broken bold markers (**a** **b** -> **a b**)
+  let prev: string | null = null;
+  while (out !== prev) {
+    prev = out;
+    out = out.replace(/\*\*([ \t]+)\*\*/g, '$1');
+  }
+
+  // 4. Merge accidentally split consecutive headings continuing with a lowercase Turkish letter
+  prev = null;
+  while (out !== prev) {
+    prev = out;
+    out = out.replace(
+      /^(#{1,4}) ([^\n]+)\n+\1 ([a-zçğıöşü][^\n]*)$/gm,
+      '$1 $2 $3',
+    );
+  }
+
+  // 5. Join standalone bullet/number markers with the following non-empty line,
+  //    and convert consecutive tab-separated rows (2+ rows, >= 2 consistent cols) into Markdown tables.
+  const lines = out.split('\n');
+  const joinedLines: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Check standalone bullet marker
+    if (STANDALONE_BULLET_RE.test(line)) {
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() === '') j += 1;
+      if (j < lines.length) {
+        joinedLines.push(`- ${lines[j].trim()}`);
+        i = j + 1;
+        continue;
+      }
+    }
+
+    // Check standalone number marker (e.g. "1." on its own line)
+    const numMatch = STANDALONE_NUMBER_RE.exec(line);
+    if (numMatch) {
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() === '') j += 1;
+      if (j < lines.length) {
+        joinedLines.push(`${numMatch[1]} ${lines[j].trim()}`);
+        i = j + 1;
+        continue;
+      }
+    }
+
+    // Check consecutive tab-separated table block
+    if (line.includes('\t')) {
+      const colCount = line.split('\t').length;
+      if (colCount >= 2) {
+        let j = i + 1;
+        while (
+          j < lines.length &&
+          lines[j].includes('\t') &&
+          lines[j].split('\t').length === colCount
+        ) {
+          j += 1;
+        }
+        if (j - i >= 2) {
+          joinedLines.push(convertTabTableBlock(lines.slice(i, j)));
+          i = j;
+          continue;
+        }
+      }
+    }
+
+    joinedLines.push(line);
+    i += 1;
+  }
+
+  return joinedLines.join('\n');
+}
 const LIST_ITEM_RE = /^[ \t]*(?:[-*+]|\d+\.)\s+/;
 const BLOCKQUOTE_LINE_RE = /^[ \t]*>/;
 const BARE_LATEX_CMD_RE =
@@ -275,8 +408,12 @@ function cleanNonCodeSegment(raw: string): string {
   const { masked, spans: codeSpans, tokens: codeTokens, prefix: codePrefix } =
     maskInlineCodeSpans(normalizedChars);
 
+  // Run enhanced lecture-note artifact cleanup (footers, [Denklem], math duplicates,
+  // adjacent bold spans, split headings, standalone bullets/numbers, tab tables)
+  const artifactCleaned = autoFixLectureNoteArtifacts(masked);
+
   // Convert \[ ... \] display math delimiters to $$ ... $$
-  let text = masked.replace(/\\\[([\s\S]*?)\\\]/g, (_match, expr: string) => {
+  let text = artifactCleaned.replace(/\\\[([\s\S]*?)\\\]/g, (_match, expr: string) => {
     const inner = expr.trim();
     if (!inner) return _match;
     return `\n$$\n${inner}\n$$\n`;

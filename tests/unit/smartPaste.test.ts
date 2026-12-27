@@ -403,4 +403,44 @@ describe('smartPaste', () => {
 
     expect(errors).toEqual([]);
   });
+
+  it('auto-fixes OneNote lecture note artifacts while leaving fenced code blocks untouched', () => {
+    const raw = [
+      '## 1. Anayasal çalışma hakları',
+      '',
+      '## devam eden başlık',
+      '',
+      '**kalın** **metin** ve [Denklem] Bru¨t I˙s¸ letme Sermayesi, 𝑡𝑡t, 𝑖𝑖i, 𝐶∗𝐶^ * C∗',
+      '',
+      '•',
+      'İlk madde',
+      '',
+      '1.',
+      'Numaralı madde',
+      '',
+      'Dönem\tÖzellik',
+      'Endüstri 1.0\tBuhar makinesi',
+      'Endüstri 2.0\tElektrik',
+      '',
+      'Ana içeriğe atla',
+      '',
+      '```txt',
+      '**dokunma** **buna** [Denklem] 𝑡𝑡t',
+      'Ana içeriğe atla',
+      '```',
+    ].join('\n');
+
+    const cleaned = cleanMarkdownSpacing(raw);
+    expect(cleaned).toContain('## 1. Anayasal çalışma hakları devam eden başlık');
+    expect(cleaned).toContain('**kalın metin**');
+    expect(cleaned).toContain('Brüt İşletme Sermayesi');
+    expect(cleaned).not.toContain('[Denklem] Brüt');
+    expect(cleaned).toContain(', t, i, C*');
+    expect(cleaned).toContain('- İlk madde');
+    expect(cleaned).toContain('1. Numaralı madde');
+    expect(cleaned).toContain('| Dönem | Özellik |\n| --- | --- |\n| Endüstri 1.0 | Buhar makinesi |\n| Endüstri 2.0 | Elektrik |');
+    expect(cleaned).toContain('```txt\n**dokunma** **buna** [Denklem] 𝑡𝑡t\nAna içeriğe atla\n```');
+    // Footer outside code block should be stripped
+    expect(cleaned.split('```')[0]).not.toContain('Ana içeriğe atla');
+  });
 });

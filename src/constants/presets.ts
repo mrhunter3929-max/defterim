@@ -28,6 +28,7 @@ export const DIRTY_BUFFER_STORAGE_KEY = 'defterim.dirtyBuffer';
 export const DEVICE_ID_STORAGE_KEY = 'defterim.deviceId';
 export const PENDING_SYNC_STORAGE_KEY = 'defterim.pendingSync';
 export const LAST_ACTIVE_PAGE_STORAGE_KEY = 'defterim.lastActivePageId';
+export const AUTO_FIX_PASTE_STORAGE_KEY = 'defterim.autoFixPaste';
 
 export const BACKGROUND_PRESETS: BackgroundPreset[] = [
   {

@@ -15,6 +15,7 @@ import {
 } from '../editor/editorCommands';
 import { livePreviewExtension } from '../editor/livePreviewPlugin';
 import { renderMarkdownWithLatex } from '../editor/markdownRenderer';
+import { AUTO_FIX_PASTE_STORAGE_KEY } from '../constants/presets';
 import { processSmartPaste, processSmartPasteInput } from '../editor/smartPaste';
 import { findMatchesInText, normalizeSearchQuery, normalizeTurkish } from '../utils/searchEngine';
 import { EditorToolbar } from './EditorToolbar';
@@ -585,14 +586,35 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [isFindOpen, setIsFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [findActiveIndex, setFindActiveIndex] = useState(0);
+  const [autoFixPaste, setAutoFixPaste] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(AUTO_FIX_PASTE_STORAGE_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
 
   const activePageIdRef = useRef<string | null>(page?.id ?? null);
   const lastSyncedPageIdRef = useRef<string | null>(null);
   const onContentChangeRef = useRef(onContentChange);
   const openFindBarRef = useRef<() => void>(() => {});
+  const autoFixPasteRef = useRef(autoFixPaste);
 
   activePageIdRef.current = page?.id ?? null;
   onContentChangeRef.current = onContentChange;
+  autoFixPasteRef.current = autoFixPaste;
+
+  const handleToggleAutoFixPaste = () => {
+    setAutoFixPaste((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(AUTO_FIX_PASTE_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage access errors
+      }
+      return next;
+    });
+  };
   openFindBarRef.current = () => {
     if (!activePageIdRef.current) return;
     setIsFindOpen(true);
@@ -663,6 +685,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       livePreviewExtension(),
       EditorView.domEventHandlers({
         paste(event, view) {
+          if (!autoFixPasteRef.current) return false;
           if (!event.clipboardData) return false;
           const cleaned = processSmartPaste(event.clipboardData);
           if (cleaned === null) return false;
@@ -675,6 +698,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           return true;
         },
         beforeinput(event, view) {
+          if (!autoFixPasteRef.current) return false;
           if (
             event.inputType !== 'insertFromPaste' &&
             event.inputType !== 'insertFromPasteAsQuotation'
@@ -1028,6 +1052,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             ? () => onBackgroundChange(page.id, undefined)
             : undefined
         }
+        autoFixPaste={autoFixPaste}
+        onToggleAutoFixPaste={handleToggleAutoFixPaste}
       />
 
       {isFindOpen && page && (
