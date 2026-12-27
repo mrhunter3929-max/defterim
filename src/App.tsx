@@ -700,6 +700,33 @@ export const App: React.FC = () => {
     return syncServiceRef.current.testConnection(config);
   }, []);
 
+  const handleReplaceLocalFromCloud = useCallback(
+    async (overrideConfig?: SyncConfig): Promise<SyncResult | null> => {
+      const syncService = syncServiceRef.current;
+      const storage = storageRef.current;
+      if (!syncService || !storage || !syncService.replaceLocalFromCloud) return null;
+
+      await saveManagerRef.current?.flush();
+      const effectiveCfg = overrideConfig ?? syncConfig;
+      if (effectiveCfg.provider === 'none') {
+        setIsSyncModalOpen(true);
+        return null;
+      }
+
+      if (overrideConfig) {
+        const saved = await storage.saveSyncConfig(overrideConfig);
+        setSyncConfig(saved);
+      }
+
+      const result = await syncService.replaceLocalFromCloud();
+      setConflicts([]);
+      await refreshFromStorage(null);
+      setPendingSyncCount(0);
+      return result;
+    },
+    [refreshFromStorage, syncConfig]
+  );
+
   const handleExportVaultJson = useCallback(async () => {
     if (!syncServiceRef.current) {
       throw new Error('Eşitleme servisi henüz hazır değil.');
@@ -1072,6 +1099,7 @@ export const App: React.FC = () => {
         onSaveConfig={handleSaveSyncConfig}
         onTestConnection={handleTestSyncConnection}
         onSyncNow={handleSyncNow}
+        onReplaceLocalFromCloud={handleReplaceLocalFromCloud}
         onExportVaultJson={handleExportVaultJson}
         onImportVaultJson={handleImportVaultJson}
       />

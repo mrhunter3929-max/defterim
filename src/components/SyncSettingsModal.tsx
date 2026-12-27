@@ -25,6 +25,7 @@ export interface SyncSettingsModalProps {
   onSaveConfig: (nextConfig: SyncConfig) => Promise<void>;
   onTestConnection: (config: SyncConfig) => Promise<{ ok: boolean; message: string }>;
   onSyncNow: (overrideConfig?: SyncConfig) => Promise<SyncResult | null>;
+  onReplaceLocalFromCloud?: (overrideConfig?: SyncConfig) => Promise<SyncResult | null>;
   onExportVaultJson: () => Promise<string>;
   onImportVaultJson: (rawJson: string) => Promise<{ importedPages: number; conflicts: number }>;
 }
@@ -37,6 +38,7 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({
   onSaveConfig,
   onTestConnection,
   onSyncNow,
+  onReplaceLocalFromCloud,
   onExportVaultJson,
   onImportVaultJson,
 }) => {
@@ -133,6 +135,34 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({
       setFeedback({
         ok: false,
         message: err instanceof Error ? err.message : 'Eşitleme sırasında hata oluştu.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleReplaceFromCloud = async () => {
+    if (!onReplaceLocalFromCloud) return;
+    const confirmed = window.confirm(
+      'Cihazdaki tüm eski notlar ve çakışma kopyaları silinip buluttaki güncel notlar indirilecek. Devam edilsin mi?'
+    );
+    if (!confirmed) return;
+
+    setBusyAction('sync');
+    setFeedback(null);
+    try {
+      await onSaveConfig(draft);
+      const res = await onReplaceLocalFromCloud(draft);
+      if (res) {
+        setFeedback({
+          ok: true,
+          message: `Cihaz sıfırlandı ve buluttaki ${res.pulled} güncel not indirildi.`,
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Buluttan sıfırlama sırasında hata oluştu.',
       });
     } finally {
       setBusyAction(null);
@@ -588,6 +618,30 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({
                 <RefreshCw size={14} className={busyAction === 'sync' ? 'defterim-spin' : undefined} />
                 <span>Şimdi Eşitle</span>
               </button>
+
+              {onReplaceLocalFromCloud && (
+                <button
+                  type="button"
+                  data-testid="modal-replace-from-cloud-button"
+                  disabled={isBusy}
+                  onClick={handleReplaceFromCloud}
+                  style={{
+                    height: '36px',
+                    padding: '0 12px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--status-danger)',
+                    backgroundColor: 'transparent',
+                    color: 'var(--status-danger)',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <span>Buluttan Sıfırla (Eskileri Sil)</span>
+                </button>
+              )}
             </>
           )}
 

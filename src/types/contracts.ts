@@ -34,6 +34,7 @@ export interface StorageService {
   saveSyncConfig(config: SyncConfig): Promise<SyncConfig>;
 
   flush(): Promise<void>;
+  clearWorkspaceData?(): Promise<void>;
   getDirtyBufferCount(): number;
   recordDirtyBuffer(page: Page): void;
   replayDirtyBuffers(): Promise<number>;
@@ -41,6 +42,7 @@ export interface StorageService {
 
 export interface SyncService {
   syncNow(reason?: 'manual' | 'auto' | 'online'): Promise<SyncResult>;
+  replaceLocalFromCloud?(): Promise<SyncResult>;
   getProvider(config?: SyncConfig): CloudSyncProvider | null;
   testConnection(config: SyncConfig): Promise<{ ok: boolean; message: string }>;
   exportVaultJson(): Promise<string>;

@@ -431,4 +431,91 @@ describe('Cloud Sync Providers & 3-Way Sync Engine (Milestone 1)', () => {
 
     await expect(provider.push(vault, '"old-etag"')).rejects.toThrow(/ETag/i);
   });
+
+  it('replaceLocalFromCloud wipes old local pages/conflicts and keeps only active cloud notes', async () => {
+    const storage = createDefterimStorage();
+    await storage.init();
+
+    const { notebook, section, page } = makeBaseData(1000);
+    await storage.saveNotebook(notebook);
+    await storage.saveSection(section);
+    await storage.savePage({
+      ...page,
+      id: 'old-local-page',
+      title: 'Eski Not',
+      content: 'Bu eski not silinmeli',
+    });
+    await storage.savePage({
+      ...page,
+      id: 'old-conflict-copy',
+      title: 'Çakışma Kopyası',
+      content: 'Eski çakışma',
+    });
+
+    await storage.saveSyncConfig({
+      provider: 'http-sync',
+      httpEndpoint: 'https://sync.example.test/vault',
+      httpAuthToken: 'token',
+      autoSyncIntervalMs: 0,
+      lastSyncedRevision: 1,
+      lastSyncedHashes: { 'old-local-page': 'abc' },
+    });
+
+    const freshPage = {
+      ...page,
+      id: 'fresh-cloud-page',
+      title: 'En Yeni Not',
+      content: 'Sadece bu kalmalı',
+      updatedAt: 5000,
+      revision: 3,
+      contentHash: computeContentHash('Sadece bu kalmalı'),
+    };
+    const deletedCloudPage = {
+      ...page,
+      id: 'tombstoned-cloud-page',
+      title: 'Silinmiş Bulut Notu',
+      deletedAt: 4000,
+    };
+
+    const remoteVault: SyncVault = {
+      schemaVersion: 1,
+      deviceId: 'cloud',
+      exportedAt: 5000,
+      vaultRevision: 18,
+      notebooks: [notebook],
+      sections: [section],
+      pages: [freshPage, deletedCloudPage],
+      theme: {
+        appBackgroundColor: '#FAF7F0',
+        sidebarAccentColor: '#7719AA',
+        fontSizePx: 16,
+        lineWidthMode: 'comfortable',
+        updatedAt: 1000,
+        revision: 1,
+      },
+    };
+
+    const fetchMock = vi.fn(async () => {
+      return new Response(JSON.stringify({ vault: remoteVault, etag: '"v18"' }), {
+        status: 200,
+        headers: { ETag: '"v18"' },
+      });
+    });
+
+    const syncService = createSyncService(storage, {
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+    const res = await syncService.replaceLocalFromCloud!();
+    expect(res.pulled).toBe(1);
+    expect(res.conflicts).toHaveLength(0);
+
+    const remainingAll = await storage.getPages(undefined, true);
+    expect(remainingAll).toHaveLength(1);
+    expect(remainingAll[0].id).toBe('fresh-cloud-page');
+    expect(remainingAll[0].content).toBe('Sadece bu kalmalı');
+
+    const cfg = await storage.getSyncConfig();
+    expect(cfg.lastSyncedRevision).toBe(18);
+    expect(Object.keys(cfg.lastSyncedHashes ?? {})).toEqual(['fresh-cloud-page']);
+  });
 });

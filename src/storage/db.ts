@@ -677,6 +677,25 @@ class DefterimIndexedDbStorage implements StorageService {
     }
   }
 
+  async clearWorkspaceData(): Promise<void> {
+    await this.flush();
+    this.memoryDirtyBuffers.clear();
+    const ls = getSafeLocalStorage();
+    if (ls) {
+      try {
+        ls.removeItem(DIRTY_BUFFER_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    const db = await this.getDb();
+    const tx = db.transaction([STORE_NOTEBOOKS, STORE_SECTIONS, STORE_PAGES], 'readwrite');
+    tx.objectStore(STORE_NOTEBOOKS).clear();
+    tx.objectStore(STORE_SECTIONS).clear();
+    tx.objectStore(STORE_PAGES).clear();
+    await transactionDone(tx);
+  }
+
   async hasStarterSeedMarker(): Promise<boolean> {
     const val = await this.getMeta<boolean>(META_STARTER_SEEDED_KEY);
     return val === true;

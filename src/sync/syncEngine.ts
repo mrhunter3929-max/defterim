@@ -527,6 +527,96 @@ export function createSyncService(
     return next;
   };
 
+  const runReplaceLocalFromCloud = async (): Promise<SyncResult> => {
+    await storage.init();
+    await storage.flush();
+
+    const config = await storage.getSyncConfig();
+    const provider = getProvider(config);
+    if (!provider) {
+      throw new Error('Bulut eşitleme sağlayıcısı yapılandırılmadı.');
+    }
+
+    onStateChange?.('syncing', 'Buluttan sıfırlanıyor...');
+
+    try {
+      const { vault: remoteVault, etag: remoteEtag } = await provider.pull();
+      if (!remoteVault) {
+        throw new Error('Bulutta indirilecek bir Defterim kasası bulunamadı.');
+      }
+
+      if (typeof storage.clearWorkspaceData === 'function') {
+        await storage.clearWorkspaceData();
+      } else {
+        const existingPages = await storage.getPages(undefined, true);
+        for (const p of existingPages) await storage.deletePage(p.id);
+        const existingSecs = await storage.getSections(undefined, true);
+        for (const s of existingSecs) await storage.deleteSection(s.id);
+        const existingNbs = await storage.getNotebooks(true);
+        for (const n of existingNbs) await storage.deleteNotebook(n.id);
+      }
+
+      const activeNotebooks = remoteVault.notebooks.filter((n) => !n.deletedAt);
+      const activeSections = remoteVault.sections.filter((s) => !s.deletedAt);
+      const activePages = remoteVault.pages.filter((p) => !p.deletedAt);
+
+      for (const nb of activeNotebooks) {
+        await storage.saveNotebook(nb);
+      }
+      for (const sec of activeSections) {
+        await storage.saveSection(sec);
+      }
+
+      const nextHashes: Record<string, string> = {};
+      for (const page of activePages) {
+        const saved = await storage.savePage({
+          ...page,
+          contentHash: computeContentHash(page.content),
+        });
+        nextHashes[saved.id] = effectiveHash(saved);
+      }
+
+      if (remoteVault.theme) {
+        await storage.saveThemeSettings(remoteVault.theme);
+      }
+
+      const syncedAt = Date.now();
+      const updatedConfig: SyncConfig = {
+        ...config,
+        gistId:
+          provider instanceof GitHubGistProvider
+            ? provider.getGistId() ?? config.gistId
+            : config.gistId,
+        lastSyncedAt: syncedAt,
+        lastSyncedRevision: remoteVault.vaultRevision ?? config.lastSyncedRevision ?? 0,
+        lastSyncedHashes: nextHashes,
+        lastEtag: remoteEtag ?? config.lastEtag,
+      };
+
+      await storage.saveSyncConfig(updatedConfig);
+      setPendingSyncFlag(false);
+      onStateChange?.('synced', 'Buluttan sıfırlandı ve eşitlendi');
+
+      return {
+        pushed: 0,
+        pulled: activePages.length,
+        conflicts: [],
+        syncedAt,
+        remoteId: config.gistId ?? config.httpEndpoint,
+      };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Buluttan sıfırlama hatası';
+      onStateChange?.('error', detail);
+      throw error;
+    }
+  };
+
+  const replaceLocalFromCloud = (): Promise<SyncResult> => {
+    const next = syncQueue.then(() => runReplaceLocalFromCloud());
+    syncQueue = next.catch(() => undefined);
+    return next;
+  };
+
   const exportVaultJson = async (): Promise<string> => {
     await storage.init();
     await storage.flush();
@@ -574,6 +664,7 @@ export function createSyncService(
 
   return {
     syncNow,
+    replaceLocalFromCloud,
     getProvider,
     testConnection,
     exportVaultJson,
