@@ -5,7 +5,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import { search, searchKeymap } from '@codemirror/search';
 import { Annotation, EditorState, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
-import { ChevronDown, ChevronUp, FileText, Search, Upload, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, FileDown, FileText, Search, Upload, X } from 'lucide-react';
 import type { NoteEditorProps } from '../types/contracts';
 import {
   insertBlockMath,
@@ -1086,16 +1086,48 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
                 data-testid="note-title-input"
                 onChange={(e) => onTitleChange(page.id, e.target.value)}
               />
-              <div className="defterim-page-meta">
-                <span>Son güncelleme: {formatTurkishDateTime(page.updatedAt)}</span>
-                <span>·</span>
-                <span>{wordCount} kelime</span>
-                {page.backgroundColor && (
-                  <>
-                    <span>·</span>
-                    <span>Sayfa rengi: {page.backgroundColor}</span>
-                  </>
-                )}
+              <div className="defterim-page-meta-row">
+                <div className="defterim-page-meta">
+                  <span>Son güncelleme: {formatTurkishDateTime(page.updatedAt)}</span>
+                  <span>·</span>
+                  <span>{wordCount} kelime</span>
+                  {page.backgroundColor && (
+                    <>
+                      <span>·</span>
+                      <span>Sayfa rengi: {page.backgroundColor}</span>
+                    </>
+                  )}
+                </div>
+                <div className="defterim-page-quick-actions">
+                  <button
+                    type="button"
+                    data-testid="page-header-find-btn"
+                    className="defterim-find-cta-btn"
+                    title="Bu notta ara (Ctrl+F)"
+                    onClick={() => {
+                      setIsFindOpen(true);
+                      window.setTimeout(() => {
+                        findInputRef.current?.focus();
+                        findInputRef.current?.select();
+                      }, 10);
+                    }}
+                  >
+                    <Search size={14} />
+                    <span>Notta Ara</span>
+                  </button>
+                  {onExportPdf && (
+                    <button
+                      type="button"
+                      data-testid="page-header-pdf-btn"
+                      className="defterim-pdf-cta-btn"
+                      title="Bu notu veya tüm bölümü PDF olarak kaydet"
+                      onClick={() => onExportPdf(page)}
+                    >
+                      <FileDown size={14} />
+                      <span>PDF İndir</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 

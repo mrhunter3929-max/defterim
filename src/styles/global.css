@@ -1155,3 +1155,60 @@ mark.defterim-search-mark.is-active {
     grid-template-columns: 1fr;
   }
 }
+
+/* Sayfa başlığı hızlı eylemler (Notta Ara + PDF İndir) */
+.defterim-page-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.defterim-page-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.defterim-find-cta-btn,
+.defterim-pdf-cta-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), transform var(--transition-fast);
+}
+
+.defterim-find-cta-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.defterim-find-cta-btn:hover {
+  background: var(--bg-hover);
+}
+
+.defterim-pdf-cta-btn {
+  border: 1px solid rgba(220, 38, 38, 0.5);
+  background: rgba(220, 38, 38, 0.14);
+  color: #DC2626;
+}
+
+html[data-theme='dark'] .defterim-pdf-cta-btn,
+[data-theme='dark'] .defterim-pdf-cta-btn {
+  color: #F87171;
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.defterim-pdf-cta-btn:hover {
+  background: rgba(220, 38, 38, 0.24);
+}

@@ -309,16 +309,16 @@ export const StatusAndSyncBar: React.FC<StatusAndSyncBarProps> = ({
               alignItems: 'center',
               gap: '5px',
               height: '32px',
-              padding: '0 9px',
+              padding: '0 10px',
               borderRadius: 'var(--radius-sm)',
-              border: '1px solid var(--border-subtle)',
+              border: '1px solid var(--border-strong)',
               backgroundColor: 'var(--bg-surface)',
               fontSize: '12px',
-              fontWeight: 600,
+              fontWeight: 700,
             }}
           >
             <Search size={14} />
-            <span className="defterim-hide-mobile">Ara</span>
+            <span className="defterim-hide-xs">Ara</span>
           </button>
 
           <button
@@ -333,17 +333,18 @@ export const StatusAndSyncBar: React.FC<StatusAndSyncBarProps> = ({
               alignItems: 'center',
               gap: '5px',
               height: '32px',
-              padding: '0 9px',
+              padding: '0 10px',
               borderRadius: 'var(--radius-sm)',
-              border: '1px solid var(--border-subtle)',
-              backgroundColor: 'var(--bg-surface)',
+              border: '1px solid rgba(220, 38, 38, 0.48)',
+              backgroundColor: 'rgba(220, 38, 38, 0.14)',
+              color: '#EF4444',
               fontSize: '12px',
-              fontWeight: 600,
-              opacity: canExportPdf ? 1 : 0.5,
+              fontWeight: 700,
+              opacity: canExportPdf ? 1 : 0.45,
             }}
           >
             <FileDown size={14} />
-            <span className="defterim-hide-mobile">PDF</span>
+            <span>PDF</span>
           </button>
 
           <button
