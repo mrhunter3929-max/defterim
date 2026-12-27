@@ -132,7 +132,58 @@ export function autoFixLectureNoteArtifacts(text: string): string {
     i += 1;
   }
 
-  return joinedLines.join('\n');
+  // 6. Deduplicate identical repeated ordered-list markers on the same line
+  //    (e.g. "1. 1. Madde" -> "1. Madde", while leaving "1. 1.1. Alt Başlık" untouched).
+  const dedupedLines = joinedLines.map((line) =>
+    line.replace(/^([ \t]*)(\d+)\.\s+(?:\*\*)?\2[.)](?:\*\*)?\s+/, '$1$2. '),
+  );
+
+  // 7. Renumber runs of 2+ consecutive "1. " items at the same indentation
+  //    (separated by 0 or 1 blank line) into sequential 1., 2., 3., ...
+  //    Deliberate section resets (a single "1." after "2.") are preserved.
+  const ONE_ITEM_RE = /^([ \t]*)1\.\s+/;
+  const normalizeIndent = (ws: string) => ws.replace(/\t/g, '  ').length;
+
+  let k = 0;
+  while (k < dedupedLines.length) {
+    const startMatch = ONE_ITEM_RE.exec(dedupedLines[k]);
+    if (!startMatch) {
+      k += 1;
+      continue;
+    }
+
+    const baseIndent = normalizeIndent(startMatch[1]);
+    const runIndices: number[] = [k];
+    let probe = k;
+
+    while (probe < dedupedLines.length) {
+      let next = probe + 1;
+      let blankCount = 0;
+      while (next < dedupedLines.length && dedupedLines[next].trim() === '') {
+        blankCount += 1;
+        next += 1;
+      }
+      if (blankCount > 1 || next >= dedupedLines.length) break;
+      const nextMatch = ONE_ITEM_RE.exec(dedupedLines[next]);
+      if (!nextMatch || normalizeIndent(nextMatch[1]) !== baseIndent) break;
+      runIndices.push(next);
+      probe = next;
+    }
+
+    if (runIndices.length >= 2) {
+      runIndices.forEach((lineIdx, pos) => {
+        dedupedLines[lineIdx] = dedupedLines[lineIdx].replace(
+          /^([ \t]*)1\.\s+/,
+          `$1${pos + 1}. `,
+        );
+      });
+      k = runIndices[runIndices.length - 1] + 1;
+    } else {
+      k += 1;
+    }
+  }
+
+  return dedupedLines.join('\n');
 }
 const LIST_ITEM_RE = /^[ \t]*(?:[-*+]|\d+\.)\s+/;
 const BLOCKQUOTE_LINE_RE = /^[ \t]*>/;
@@ -1042,7 +1093,14 @@ function convertListItem(
     const seg = segments[i];
     if (!emittedFirstLine && (seg.kind === 'inline' || seg.kind === 'p')) {
       const segLines = seg.text.split('\n');
-      outLines.push(`${indent}${marker}${segLines[0]}`);
+      let firstLine = segLines[0];
+      const orderedNumMatch = /^(\d+)\.\s+$/.exec(marker);
+      if (orderedNumMatch) {
+        const num = orderedNumMatch[1];
+        const dupPrefixRe = new RegExp(`^(?:\\*\\*)?${num}[.)](?:\\*\\*)?\\s+`);
+        firstLine = firstLine.replace(dupPrefixRe, '');
+      }
+      outLines.push(`${indent}${marker}${firstLine}`);
       for (let j = 1; j < segLines.length; j += 1) {
         outLines.push(segLines[j].trim() ? `${contIndent}${segLines[j]}` : '');
       }
@@ -1283,6 +1341,68 @@ function convertNode(node: Node, listDepth: number, inlineOnlyContext = false): 
   }
 }
 
+function isEmptySpacerNode(node: ChildNode): boolean {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return (node.textContent ?? '').replace(/[\u00A0\u200B-\u200F\uFEFF\u00AD\s]/g, '') === '';
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    return true;
+  }
+  const el = node as Element;
+  const tag = el.tagName.toUpperCase();
+  if (tag !== 'P' && tag !== 'DIV' && tag !== 'BR') {
+    return false;
+  }
+  if (tag === 'BR') return true;
+  if (el.querySelector('img,table,hr,pre,math,ul,ol,blockquote')) {
+    return false;
+  }
+  const cleaned = (el.textContent ?? '').replace(/[\u00A0\u200B-\u200F\uFEFF\u00AD\s]/g, '');
+  return cleaned === '';
+}
+
+function mergeConsecutiveOrderedLists(root: Element): void {
+  if (root.tagName.toUpperCase() === 'PRE') return;
+
+  for (const child of Array.from(root.children)) {
+    mergeConsecutiveOrderedLists(child);
+  }
+
+  let cur: ChildNode | null = root.firstChild;
+  while (cur) {
+    if (cur.nodeType === Node.ELEMENT_NODE && (cur as Element).tagName.toUpperCase() === 'OL') {
+      const firstOl = cur as Element;
+      const between: ChildNode[] = [];
+      let probe: ChildNode | null = firstOl.nextSibling;
+
+      while (probe && isEmptySpacerNode(probe)) {
+        between.push(probe);
+        probe = probe.nextSibling;
+      }
+
+      if (
+        probe &&
+        probe.nodeType === Node.ELEMENT_NODE &&
+        (probe as Element).tagName.toUpperCase() === 'OL'
+      ) {
+        const nextOl = probe as Element;
+        const startAttr = nextOl.getAttribute('start');
+        if (!startAttr || startAttr.trim() === '1') {
+          while (nextOl.firstChild) {
+            firstOl.appendChild(nextOl.firstChild);
+          }
+          for (const spacer of between) {
+            spacer.parentNode?.removeChild(spacer);
+          }
+          nextOl.parentNode?.removeChild(nextOl);
+          continue;
+        }
+      }
+    }
+    cur = cur.nextSibling;
+  }
+}
+
 export function htmlToCleanMarkdown(html: string): string {
   if (!html || typeof DOMParser === 'undefined') {
     return '';
@@ -1292,6 +1412,7 @@ export function htmlToCleanMarkdown(html: string): string {
   for (const selector of ['script', 'style', 'noscript', 'meta', 'link', 'title']) {
     doc.querySelectorAll(selector).forEach((el) => el.remove());
   }
+  mergeConsecutiveOrderedLists(doc.body);
   const rawMd = convertChildren(doc.body, 0, false);
   return cleanMarkdownSpacing(rawMd);
 }

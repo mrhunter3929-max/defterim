@@ -443,4 +443,27 @@ describe('smartPaste', () => {
     // Footer outside code block should be stripped
     expect(cleaned.split('```')[0]).not.toContain('Ana içeriğe atla');
   });
+
+  it('prevents duplicate "1. 1." ordered prefixes and merges/renumbers repeated "1." lists', () => {
+    // 1. HTML <ol> with duplicate numbers inside <li>
+    const dupHtml = '<ol><li>1. Birinci</li><li>2. İkinci</li><li>**3.** Üçüncü</li></ol>';
+    expect(htmlToCleanMarkdown(dupHtml)).toBe('1. Birinci\n2. İkinci\n3. Üçüncü');
+
+    // 2. Consecutive HTML <ol> elements separated by empty spacer
+    const splitOlHtml = '<ol><li>A</li></ol><p>&nbsp;</p><ol><li>B</li></ol><ol><li>C</li></ol>';
+    expect(htmlToCleanMarkdown(splitOlHtml)).toBe('1. A\n2. B\n3. C');
+
+    // 3. Plain-text repeated "1." runs (adjacent and blank-line separated)
+    expect(cleanMarkdownSpacing('1. A\n1. B\n1. C')).toBe('1. A\n2. B\n3. C');
+    expect(cleanMarkdownSpacing('1. A\n\n1. B\n\n1. C')).toBe('1. A\n2. B\n3. C');
+
+    // 4. Plain-text duplicate prefix on same line (leaving "1. 1.1. Alt Başlık" intact)
+    expect(cleanMarkdownSpacing('1. 1. Madde\n2. 2) İkinci')).toBe('1. Madde\n2. İkinci');
+    expect(cleanMarkdownSpacing('1. 1.1. Alt Başlık')).toBe('1. 1.1. Alt Başlık');
+
+    // 5. Deliberate section reset preserved
+    expect(cleanMarkdownSpacing('1. Birinci\n2. İkinci\n\n1. Yeni Bölüm')).toBe(
+      '1. Birinci\n2. İkinci\n\n1. Yeni Bölüm',
+    );
+  });
 });
