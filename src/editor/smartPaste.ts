@@ -67,6 +67,9 @@ export function autoFixLectureNoteArtifacts(text: string): string {
     out = out.replace(/\*\*([ \t]+)\*\*/g, '$1');
   }
 
+  // 3b. Unwrap bold-wrapped ATX headings (e.g. "**# Başlık**" -> "# Başlık")
+  out = out.replace(/^([ \t]*)\*\*(#{1,6}[ \t]+[^\n]+?)\*\*([ \t]*)$/gm, '$1$2$3');
+
   // 4. Merge accidentally split consecutive headings continuing with a lowercase Turkish letter
   prev = null;
   while (out !== prev) {
@@ -1520,9 +1523,43 @@ export function htmlToCleanMarkdown(html: string): string {
   return cleanMarkdownSpacing(rawMd);
 }
 
+const SEMANTIC_RICH_HTML_RE = /<(h[1-6]|table|ul|ol|blockquote|math)\b|\bkatex\b/i;
+
+function isCodeBoxOrEditorSyntaxHtml(html: string): boolean {
+  return !SEMANTIC_RICH_HTML_RE.test(html);
+}
+
+function looksLikeRawMarkdownDocument(plain: string): boolean {
+  if (!plain || plain.trim().length === 0) return false;
+  const hasAnyHeading = /^\s{0,3}#{1,6}\s+\S/m.test(plain);
+  if (!hasAnyHeading) return false;
+
+  const hasMultiHashHeading = /^\s{0,3}#{2,6}\s+\S/m.test(plain);
+  const headingCount = (plain.match(/^\s{0,3}#{1,6}\s+\S/gm) || []).length;
+  const hasTable = /^\|.+\|\s*\n\|[\s:|-]+\|/m.test(plain);
+  const hasBlockquote = /^\s{0,3}>\s+\S/m.test(plain);
+  const hasBold = /\*\*[^*\n]+\*\*/.test(plain);
+  const hasList = /^\s*[-*+]\s+\S/m.test(plain);
+
+  const looksLikeProgrammingCode =
+    !hasMultiHashHeading &&
+    !hasTable &&
+    !hasBold &&
+    /^\s*(?:def\s+\w+\(|class\s+\w+|import\s+\w+|from\s+\w+\s+import|function\s+\w+|const\s+\w+\s*=|let\s+\w+\s*=)/m.test(
+      plain,
+    );
+
+  if (looksLikeProgrammingCode) return false;
+  return hasMultiHashHeading || headingCount >= 2 || hasTable || hasBlockquote || hasBold || hasList;
+}
+
 export function processSmartPaste(clipboardData: DataTransfer): string | null {
   const html = clipboardData.getData('text/html');
   const plain = clipboardData.getData('text/plain');
+
+  if (plain && html && isCodeBoxOrEditorSyntaxHtml(html) && looksLikeRawMarkdownDocument(plain)) {
+    return cleanMarkdownSpacing(plain);
+  }
 
   if (html && RICH_HTML_RE.test(html)) {
     const converted = htmlToCleanMarkdown(html);

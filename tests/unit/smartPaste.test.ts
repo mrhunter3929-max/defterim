@@ -499,4 +499,54 @@ describe('smartPaste', () => {
     expect(cleaned).toContain('- Madde 1\n- Madde 2');
     expect(cleaned).toContain('197 SAYIM   VE   TESELLÜM    1.000\nalt satır olduğu gibi kalmalı');
   });
+
+  it('pastes raw Markdown copied from <pre><code> boxes or editors cleanly without fencing or bolding headings', () => {
+    const mdPlain = [
+      '# İnsan Kaynakları Yönetimi [11]',
+      '',
+      '> **Kaynak:** Ses kaydı',
+      '',
+      '## 1. İKBS',
+      '',
+      '| Aşama | Karşılığı |',
+      '| --- | --- |',
+      '| Girdi | Ham veri |',
+    ].join('\n');
+
+    // 1. From a Markdown code box (<pre><code>)
+    const fromCodeBox = processSmartPaste(
+      createMockClipboard({
+        html: `<pre><code class="language-markdown">${mdPlain}</code></pre>`,
+        plain: mdPlain,
+      }),
+    );
+    expect(fromCodeBox).not.toContain('```');
+    expect(fromCodeBox).toContain('# İnsan Kaynakları Yönetimi [11]');
+    expect(fromCodeBox).toContain('> **Kaynak:** Ses kaydı');
+    expect(fromCodeBox).toContain('| Aşama | Karşılığı |\n| --- | --- |\n| Girdi | Ham veri |');
+
+    // 2. From VS Code / syntax-highlighted editor HTML
+    const fromEditor = processSmartPaste(
+      createMockClipboard({
+        html: '<div><span style="font-weight: bold"># Başlık</span></div><div><span style="font-weight: bold">## Alt Başlık</span></div>',
+        plain: '# Başlık\n## Alt Başlık',
+      }),
+    );
+    expect(fromEditor).toBe('# Başlık\n## Alt Başlık');
+
+    // 3. Already bold-wrapped ATX headings fixed by cleanMarkdownSpacing ("Metni Düzenle")
+    expect(cleanMarkdownSpacing('**# Başlık**\n\n**## 1. Konu**\n\n**#** **Bölünmüş**')).toBe(
+      '# Başlık\n\n## 1. Konu\n\n# Bölünmüş',
+    );
+
+    // 4. Real Python code box MUST remain a fenced code block
+    const pyPlain = '# comment\ndef f(): return 1';
+    const fromPyCodeBox = processSmartPaste(
+      createMockClipboard({
+        html: `<pre><code class="language-python">${pyPlain}</code></pre>`,
+        plain: pyPlain,
+      }),
+    );
+    expect(fromPyCodeBox).toBe('```python\n# comment\ndef f(): return 1\n```');
+  });
 });
