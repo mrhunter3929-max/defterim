@@ -599,6 +599,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const onContentChangeRef = useRef(onContentChange);
   const openFindBarRef = useRef<() => void>(() => {});
   const autoFixPasteRef = useRef(autoFixPaste);
+  const shiftPasteAtRef = useRef<number>(0);
 
   activePageIdRef.current = page?.id ?? null;
   onContentChangeRef.current = onContentChange;
@@ -685,7 +686,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       livePreviewExtension(),
       EditorView.domEventHandlers({
         paste(event, view) {
-          if (!autoFixPasteRef.current) return false;
+          const isPlainShortcut = Date.now() - shiftPasteAtRef.current < 500;
+          shiftPasteAtRef.current = 0;
+          if (isPlainShortcut || !autoFixPasteRef.current) return false;
           if (!event.clipboardData) return false;
           const cleaned = processSmartPaste(event.clipboardData);
           if (cleaned === null) return false;
@@ -698,7 +701,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           return true;
         },
         beforeinput(event, view) {
-          if (!autoFixPasteRef.current) return false;
+          const isPlainShortcut = Date.now() - shiftPasteAtRef.current < 500;
+          if (isPlainShortcut || !autoFixPasteRef.current) return false;
           if (
             event.inputType !== 'insertFromPaste' &&
             event.inputType !== 'insertFromPasteAsQuotation'
@@ -986,6 +990,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       }
       aria-label="Not düzenleyici"
       onKeyDown={(event) => {
+        if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'v') {
+          shiftPasteAtRef.current = Date.now();
+          return;
+        }
         if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
           if (page) {
             event.preventDefault();

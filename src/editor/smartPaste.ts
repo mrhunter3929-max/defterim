@@ -183,7 +183,110 @@ export function autoFixLectureNoteArtifacts(text: string): string {
     }
   }
 
-  return dedupedLines.join('\n');
+  // 8. Smart Paste v2 — clean stray emphasis/spaces & join broken prose wraps
+  //    (strictly skipping math blocks, bare LaTeX, tables, headings, lists,
+  //     blockquotes, horizontal rules, and columnar/indented lines).
+  const isPlainProse = (line: string): boolean => {
+    const s = line.trim();
+    if (!s) return false;
+    if (s.startsWith('#') || s.startsWith('|') || s.startsWith('>') || s.startsWith('```')) {
+      return false;
+    }
+    if (s.startsWith('$$') || s.endsWith('$$') || s.startsWith('\\')) return false;
+    if (/\\(?:text|frac|dfrac|tfrac|sqrt|sum|int|lim|begin|end)\b/.test(s)) return false;
+    if (/^[-*_]{3,}$/.test(s)) return false;
+    if (/^[ \t]*(?:[-*+]|\d+[.)]|[a-zA-ZçğıöşüÇĞİÖŞÜ][.)])\s+/.test(line)) return false;
+    if (/ {4,}/.test(line) || line.startsWith('    ')) return false;
+    if (/^(?:\*\*)?(?:Soru\s+\d+|Cevap|Çözüm|Örnek\s+\d+|Not|Kaynak|Uyarı)[:\s(]/.test(s)) {
+      return false;
+    }
+    return true;
+  };
+
+  // Strip empty bold/italic noise & collapse adjacent italic markers (*a* *b* -> *a b*)
+  const cleanedLines = dedupedLines.map((line) => {
+    if (!isPlainProse(line)) return line;
+    let s = line.replace(/\*{4,}/g, '');
+    // Collapse 2-3 stray spaces between non-space tokens in non-columnar prose
+    s = s.replace(/(?<=\S)[ \t]{2,3}(?=\S)/g, ' ');
+    // Merge adjacent single-star italic spans: "*a* *b*" -> "*a b*"
+    s = s.replace(/(?<!\*)\*([^*\n]+)\*([ \t]+)\*([^*\n]+)\*(?!\*)/g, '*$1$2$3*');
+    return s;
+  });
+
+  const mergedProse: string[] = [];
+  let inDisplayMath = false;
+  let mIdx = 0;
+
+  while (mIdx < cleanedLines.length) {
+    const line = cleanedLines[mIdx];
+    const s = line.trim();
+
+    if (s.startsWith('$$')) {
+      const rest = s.slice(2).trim();
+      if (!rest.endsWith('$$')) {
+        inDisplayMath = !inDisplayMath;
+      }
+      mergedProse.push(line);
+      mIdx += 1;
+      continue;
+    }
+    if (inDisplayMath) {
+      mergedProse.push(line);
+      mIdx += 1;
+      continue;
+    }
+
+    // Check accidental OneNote mid-sentence "\n\n" split
+    if (!s) {
+      const prevLine = mergedProse.length > 0 ? mergedProse[mergedProse.length - 1] : '';
+      const nextLine = mIdx + 1 < cleanedLines.length ? cleanedLines[mIdx + 1] : '';
+      if (
+        prevLine &&
+        nextLine &&
+        isPlainProse(prevLine) &&
+        isPlainProse(nextLine) &&
+        /[a-zçğıöşü,;]$/.test(prevLine.trim()) &&
+        /^[a-zçğıöşü]/.test(nextLine.trim())
+      ) {
+        mergedProse[mergedProse.length - 1] = `${prevLine.trimEnd()} ${nextLine.trim()}`;
+        mIdx += 2;
+        continue;
+      }
+      mergedProse.push('');
+      mIdx += 1;
+      continue;
+    }
+
+    // Check mid-sentence single-newline wrap between two plain prose lines
+    if (mergedProse.length > 0) {
+      const prevLine = mergedProse[mergedProse.length - 1];
+      const prevTrim = prevLine.trimEnd();
+      const shouldJoin =
+        prevLine !== '' &&
+        isPlainProse(prevLine) &&
+        isPlainProse(line) &&
+        !prevTrim.endsWith(':') &&
+        (/^[a-zçğıöşü]/.test(s) ||
+          /[,;]$/.test(prevTrim) ||
+          (prevTrim.length >= 55 && !/[.!?:”")]$/u.test(prevTrim)));
+
+      if (shouldJoin) {
+        if (/[a-zçğıöşüA-ZÇĞİÖŞÜ]-$/.test(prevTrim) && /^[a-zçğıöşü]/.test(s)) {
+          mergedProse[mergedProse.length - 1] = `${prevTrim}${s}`;
+        } else {
+          mergedProse[mergedProse.length - 1] = `${prevTrim} ${s}`;
+        }
+        mIdx += 1;
+        continue;
+      }
+    }
+
+    mergedProse.push(line);
+    mIdx += 1;
+  }
+
+  return mergedProse.join('\n');
 }
 const LIST_ITEM_RE = /^[ \t]*(?:[-*+]|\d+\.)\s+/;
 const BLOCKQUOTE_LINE_RE = /^[ \t]*>/;

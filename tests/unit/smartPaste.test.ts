@@ -466,4 +466,37 @@ describe('smartPaste', () => {
       '1. Birinci\n2. İkinci\n\n1. Yeni Bölüm',
     );
   });
+
+  it('Smart Paste v2 joins broken PDF prose lines, OneNote mid-sentence splits, and stray double spaces safely', () => {
+    const raw = [
+      'Bu cümle sayfa kenarında',
+      'ortadan bölünmüş  ve  çift boşluklu duruyor.',
+      '',
+      'İkinci paragraf baştan',
+      '',
+      'sona OneNote tarafından ikiye bölünmüş.',
+      '',
+      'Kısa Başlık:',
+      'Altında ayrı satır.',
+      '',
+      '- Madde 1',
+      '- Madde 2',
+      '',
+      '```',
+      '197 SAYIM   VE   TESELLÜM    1.000',
+      'alt satır olduğu gibi kalmalı',
+      '```',
+    ].join('\n');
+
+    const cleaned = cleanMarkdownSpacing(raw);
+    expect(cleaned).toContain(
+      'Bu cümle sayfa kenarında ortadan bölünmüş ve çift boşluklu duruyor.',
+    );
+    expect(cleaned).toContain(
+      'İkinci paragraf baştan sona OneNote tarafından ikiye bölünmüş.',
+    );
+    expect(cleaned).toContain('Kısa Başlık:\nAltında ayrı satır.');
+    expect(cleaned).toContain('- Madde 1\n- Madde 2');
+    expect(cleaned).toContain('197 SAYIM   VE   TESELLÜM    1.000\nalt satır olduğu gibi kalmalı');
+  });
 });
