@@ -420,6 +420,8 @@ button {
     padding: 4px 7px !important;
   }
 
+  .defterim-topbar-row [data-testid="open-search-button"],
+  .defterim-topbar-row [data-testid="topbar-pdf-button"],
   .defterim-topbar-row [data-testid="open-bg-picker-button"],
   .defterim-topbar-row [data-testid="sync-now-button"],
   .defterim-topbar-row [data-testid="open-sync-settings-button"] {
@@ -618,8 +620,538 @@ button {
     border-collapse: collapse !important;
   }
 
+  .defterim-print-sheet thead {
+    display: table-header-group;
+  }
+
+  .defterim-print-sheet h1,
+  .defterim-print-sheet h2,
+  .defterim-print-sheet h3,
+  .defterim-print-sheet h4 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
   .defterim-print-sheet pre {
     white-space: pre-wrap !important;
     overflow: visible !important;
+  }
+
+  .defterim-print-sheet,
+  .defterim-print-sheet * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .defterim-print-sheet[data-print-theme="current"] {
+    background: var(--print-bg-color, #FFFFFF) !important;
+    color: var(--print-text-color, #111827) !important;
+    padding: 12mm !important;
+    border-radius: 4px;
+    --text-primary: var(--print-text-color, #111827);
+    --text-secondary: var(--print-text-color, #374151);
+    --katex-ink: var(--print-text-color, #111827);
+  }
+
+  .defterim-print-sheet[data-print-theme="current"] .katex,
+  .defterim-print-sheet[data-print-theme="current"] .katex-display,
+  .defterim-print-sheet[data-print-theme="current"] .defterim-print-title {
+    color: var(--print-text-color, #111827) !important;
+  }
+
+  .defterim-print-page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+}
+
+.defterim-print-breadcrumb {
+  font-size: 9pt;
+  font-weight: 600;
+  color: #6B7280;
+  margin-bottom: 4px;
+  letter-spacing: 0.01em;
+}
+
+/* Arama ve PDF Modalları */
+.defterim-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(15, 23, 42, 0.52);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(8vh, 56px) 12px 16px;
+}
+
+.defterim-search-modal-card,
+.defterim-pdf-modal-card {
+  width: min(660px, 100%);
+  max-height: calc(100dvh - 80px);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg, 14px);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.defterim-pdf-modal-card {
+  width: min(540px, 100%);
+}
+
+.defterim-search-modal-header,
+.defterim-pdf-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.defterim-search-input-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  height: 40px;
+}
+
+.defterim-search-input-wrap:focus-within {
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 2px rgba(119, 25, 170, 0.18);
+}
+
+.defterim-search-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.defterim-search-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 14.5px;
+  min-width: 0;
+}
+
+.defterim-search-clear-btn,
+.defterim-modal-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.defterim-search-clear-btn:hover,
+.defterim-modal-close-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.defterim-search-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 12px;
+}
+
+.defterim-search-scope-group {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.defterim-scope-pill {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border-radius: var(--radius-pill);
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.defterim-scope-pill.is-active {
+  background: var(--accent-color);
+  color: var(--accent-contrast);
+  border-color: var(--accent-color);
+}
+
+.defterim-scope-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.defterim-search-summary {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.defterim-search-results {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.defterim-search-empty {
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
+.defterim-search-empty p {
+  margin: 0;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.defterim-search-result-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+  transition: border-color var(--transition-fast);
+}
+
+.defterim-search-result-card.is-selected {
+  border-color: var(--accent-color);
+}
+
+.defterim-search-result-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.defterim-search-result-head:hover {
+  background: var(--bg-hover);
+}
+
+.defterim-search-result-title-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.defterim-search-result-title {
+  font-size: 14px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.defterim-search-result-crumb {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.defterim-search-match-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(119, 25, 170, 0.14);
+  color: var(--accent-color);
+}
+
+.defterim-search-snippets {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.defterim-search-snippet {
+  width: 100%;
+  text-align: left;
+  padding: 7px 12px;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.defterim-search-snippet:last-child {
+  border-bottom: none;
+}
+
+.defterim-search-snippet:hover {
+  background: var(--bg-hover);
+}
+
+/* Eşleşme vurgulaması (Arama + Not içi Bul) */
+mark.defterim-search-mark {
+  background-color: #FEF08A;
+  color: #111827;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+mark.defterim-search-mark.is-active {
+  background-color: #F59E0B;
+  color: #111827;
+  font-weight: 600;
+}
+
+/* Not içi Bul çubuğu */
+.defterim-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background-color: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+  z-index: 14;
+}
+
+.defterim-find-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.defterim-find-input {
+  flex: 1;
+  max-width: 300px;
+  min-width: 110px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+
+.defterim-find-input:focus {
+  border-color: var(--accent-color);
+}
+
+.defterim-find-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  min-width: 44px;
+  text-align: center;
+}
+
+.defterim-find-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.defterim-find-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+
+.defterim-find-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* PDF Modal İçeriği */
+.defterim-pdf-modal-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.defterim-pdf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.defterim-pdf-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.defterim-pdf-option-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.defterim-pdf-option-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.defterim-pdf-option-card.is-active {
+  border-color: var(--accent-color);
+  background: rgba(119, 25, 170, 0.10);
+}
+
+.defterim-pdf-option-card:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.defterim-pdf-opt-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.defterim-pdf-opt-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 170px;
+}
+
+.defterim-pdf-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+
+.defterim-pdf-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.defterim-pdf-checkbox input {
+  margin-top: 2px;
+  accent-color: var(--accent-color);
+}
+
+.defterim-pdf-summary {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+
+.defterim-pdf-hint {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.defterim-pdf-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.defterim-pdf-cancel-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.defterim-pdf-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: var(--accent-color);
+  color: var(--accent-contrast);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (max-width: 560px) {
+  .defterim-modal-backdrop {
+    padding: 8px;
+    align-items: stretch;
+  }
+
+  .defterim-search-modal-card {
+    max-height: calc(100dvh - 16px);
+  }
+
+  .defterim-pdf-option-grid {
+    grid-template-columns: 1fr;
   }
 }

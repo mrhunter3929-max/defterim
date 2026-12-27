@@ -14,7 +14,7 @@ import { exportMarkdownFile, exportNoteToPdf, importMarkdownFile } from './stora
 import { renderMarkdownWithLatex } from './editor/markdownRenderer';
 import { createSaveManager, type SaveManager } from './storage/persistence';
 import { createSyncService } from './sync/syncEngine';
-import type { StorageService, SyncService } from './types/contracts';
+import type { NoteFindRequest, StorageService, SyncService } from './types/contracts';
 import type {
   CanvasViewMode,
   Notebook,
@@ -26,6 +26,7 @@ import type {
   SyncResult,
   ThemeSettings,
 } from './types/models';
+import { isDarkColor } from './theme/colorUtils';
 import { applyThemeToDocument, resolveEffectiveBackgroundColor } from './theme/themeManager';
 import { NotebookSidebar } from './components/NotebookSidebar';
 import { PageListPane } from './components/PageListPane';
@@ -33,6 +34,8 @@ import { StatusAndSyncBar } from './components/StatusAndSyncBar';
 import { BackgroundPickerPopover } from './components/BackgroundPickerPopover';
 import { SyncSettingsModal } from './components/SyncSettingsModal';
 import { NoteEditor } from './components/NoteEditor';
+import { SearchModal } from './components/SearchModal';
+import { PdfExportModal, type PdfExportOptions } from './components/PdfExportModal';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -76,12 +79,18 @@ export const App: React.FC = () => {
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [isBgPickerOpen, setIsBgPickerOpen] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
+  const [findRequest, setFindRequest] = useState<NoteFindRequest | null>(null);
   const [canInstallPwa, setCanInstallPwa] = useState(false);
   const [isStandalonePwa, setIsStandalonePwa] = useState(false);
   const [printSnapshot, setPrintSnapshot] = useState<{
-    title: string;
-    updatedAt: number;
-    html: string;
+    pages: Array<{ title: string; updatedAt: number; html: string }>;
+    breadcrumb: string;
+    paperStyle: 'onenote-white' | 'current-theme';
+    bgColor: string;
+    textColor: string;
+    includeHeader: boolean;
   } | null>(null);
 
   const refreshFromStorage = useCallback(async (preferredPageId?: string | null) => {
@@ -710,31 +719,135 @@ export const App: React.FC = () => {
     [activePageId, refreshFromStorage]
   );
 
-  const handleExportPdf = useCallback((page: Page) => {
-    setPrintSnapshot({
-      title: page.title || 'Adsız Not',
-      updatedAt: page.updatedAt,
-      html: renderMarkdownWithLatex(page.content),
-    });
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        exportNoteToPdf(page);
+  const activeSectionPages = useMemo(() => {
+    if (!activeSectionId) return activePage ? [activePage] : [];
+    return pages
+      .filter((p) => !p.deletedAt && p.sectionId === activeSectionId)
+      .sort((a, b) => a.order - b.order);
+  }, [pages, activeSectionId, activePage]);
+
+  const handleOpenPdfModal = useCallback(() => {
+    if (!activePage) return;
+    setIsPdfModalOpen(true);
+  }, [activePage]);
+
+  const handleConfirmPdfExport = useCallback(
+    (options: PdfExportOptions) => {
+      if (!activePage) return;
+      const targetPages =
+        options.scope === 'section' && activeSectionPages.length > 0
+          ? activeSectionPages
+          : [activePage];
+
+      const breadcrumb = [activeNotebook?.title, activeSection?.title]
+        .filter(Boolean)
+        .join(' › ');
+
+      const bgColor = options.paperStyle === 'current-theme' ? effectiveBgHex : '#FFFFFF';
+      const textColor =
+        options.paperStyle === 'current-theme' && isDarkColor(effectiveBgHex)
+          ? '#F3F4F6'
+          : '#111827';
+
+      setIsPdfModalOpen(false);
+      setPrintSnapshot({
+        pages: targetPages.map((p) => ({
+          title: p.title || 'Adsız Not',
+          updatedAt: p.updatedAt,
+          html: renderMarkdownWithLatex(p.content),
+        })),
+        breadcrumb,
+        paperStyle: options.paperStyle,
+        bgColor,
+        textColor,
+        includeHeader: options.includeHeader,
       });
-    });
+
+      const jobTitle =
+        options.scope === 'section'
+          ? activeSection?.title || activePage.title || 'Bölüm Notları'
+          : activePage.title || 'Adsız Not';
+      const jobPage: Page = { ...activePage, title: jobTitle };
+
+      const waitFonts =
+        typeof document !== 'undefined' && document.fonts?.ready
+          ? document.fonts.ready.catch(() => undefined)
+          : Promise.resolve();
+
+      void waitFonts.then(() => {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            window.setTimeout(() => {
+              exportNoteToPdf(jobPage);
+            }, 80);
+          });
+        });
+      });
+    },
+    [activePage, activeSectionPages, activeNotebook?.title, activeSection?.title, effectiveBgHex],
+  );
+
+  // Global keyboard shortcut: Ctrl+K / Ctrl+Shift+F opens SearchModal
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsSearchOpen(true);
+        return;
+      }
+      if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setIsSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
   }, []);
+
+  const handleSelectSearchResult = useCallback(
+    (pageId: string, query: string, matchIndex: number) => {
+      const target = pages.find((p) => p.id === pageId);
+      if (target) {
+        const sec = sections.find((s) => s.id === target.sectionId);
+        if (sec) {
+          setActiveSectionId(sec.id);
+          setActiveNotebookId(sec.notebookId);
+        }
+      }
+      setActivePageId(pageId);
+      setFindRequest({ query, matchIndex, nonce: Date.now() });
+      if (window.innerWidth <= 900) {
+        setIsMobileDrawerOpen(false);
+      }
+    },
+    [pages, sections],
+  );
 
   useEffect(() => {
     const onBeforePrint = () => {
-      if (!activePage) return;
+      if (!activePage || printSnapshot) return;
+      const breadcrumb = [activeNotebook?.title, activeSection?.title]
+        .filter(Boolean)
+        .join(' › ');
       setPrintSnapshot({
-        title: activePage.title || 'Adsız Not',
-        updatedAt: activePage.updatedAt,
-        html: renderMarkdownWithLatex(activePage.content),
+        pages: [
+          {
+            title: activePage.title || 'Adsız Not',
+            updatedAt: activePage.updatedAt,
+            html: renderMarkdownWithLatex(activePage.content),
+          },
+        ],
+        breadcrumb,
+        paperStyle: 'onenote-white',
+        bgColor: '#FFFFFF',
+        textColor: '#111827',
+        includeHeader: true,
       });
     };
     window.addEventListener('beforeprint', onBeforePrint);
     return () => window.removeEventListener('beforeprint', onBeforePrint);
-  }, [activePage]);
+  }, [activePage, activeNotebook?.title, activeSection?.title, printSnapshot]);
 
   return (
     <>
@@ -837,6 +950,9 @@ export const App: React.FC = () => {
         }}
         onOpenSyncSettings={() => setIsSyncModalOpen(true)}
         onOpenBackgroundPicker={() => setIsBgPickerOpen(true)}
+        onOpenSearch={() => setIsSearchOpen(true)}
+        onOpenPdfExport={handleOpenPdfModal}
+        canExportPdf={Boolean(activePage)}
         onDismissConflict={(copyId) =>
           setConflicts((prev) => prev.filter((c) => c.conflictCopyId !== copyId))
         }
@@ -920,6 +1036,8 @@ export const App: React.FC = () => {
               lineWidthMode={theme.lineWidthMode}
               saveState={saveState}
               viewMode={viewMode}
+              findRequest={findRequest}
+              onClearFind={() => setFindRequest(null)}
               onContentChange={handleContentChange}
               onTitleChange={handleTitleChange}
               onBackgroundChange={handlePageBackgroundChange}
@@ -928,7 +1046,7 @@ export const App: React.FC = () => {
                 void handleImportSingleMd(file);
               }}
               onExportMd={exportMarkdownFile}
-              onExportPdf={handleExportPdf}
+              onExportPdf={handleOpenPdfModal}
               onOpenBackgroundPicker={() => setIsBgPickerOpen(true)}
             />
           )}
@@ -957,30 +1075,69 @@ export const App: React.FC = () => {
         onExportVaultJson={handleExportVaultJson}
         onImportVaultJson={handleImportVaultJson}
       />
+
+      <SearchModal
+        isOpen={isSearchOpen}
+        onClose={() => setIsSearchOpen(false)}
+        pages={pages}
+        sections={sections}
+        notebooks={notebooks}
+        activePageId={activePageId}
+        onSelectResult={handleSelectSearchResult}
+      />
+
+      <PdfExportModal
+        isOpen={isPdfModalOpen}
+        onClose={() => setIsPdfModalOpen(false)}
+        activePage={activePage}
+        sectionPages={activeSectionPages}
+        notebookTitle={activeNotebook?.title}
+        sectionTitle={activeSection?.title}
+        effectiveBgHex={effectiveBgHex}
+        onConfirmExport={handleConfirmPdfExport}
+      />
     </div>
 
     <div
       className="defterim-print-sheet note-prose"
       data-testid="pdf-print-sheet"
+      data-print-theme={printSnapshot?.paperStyle === 'current-theme' ? 'current' : 'white'}
+      style={
+        printSnapshot
+          ? ({
+              '--print-bg-color': printSnapshot.bgColor,
+              '--print-text-color': printSnapshot.textColor,
+            } as React.CSSProperties)
+          : undefined
+      }
       aria-hidden="true"
     >
-      {printSnapshot && (
-        <>
-          <div className="defterim-print-header">
-            <h1 className="defterim-print-title">{printSnapshot.title}</h1>
-            <div className="defterim-print-meta">
-              {new Intl.DateTimeFormat('tr-TR', {
-                day: '2-digit',
-                month: 'long',
-                year: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit',
-              }).format(new Date(printSnapshot.updatedAt))}
-            </div>
+      {printSnapshot &&
+        printSnapshot.pages.map((pSnap, idx) => (
+          <div
+            key={`${pSnap.title}-${idx}`}
+            className={idx > 0 ? 'defterim-print-page-break' : undefined}
+          >
+            {printSnapshot.includeHeader && (
+              <div className="defterim-print-header">
+                {printSnapshot.breadcrumb && (
+                  <div className="defterim-print-breadcrumb">{printSnapshot.breadcrumb}</div>
+                )}
+                <h1 className="defterim-print-title">{pSnap.title}</h1>
+                <div className="defterim-print-meta">
+                  {new Intl.DateTimeFormat('tr-TR', {
+                    day: '2-digit',
+                    month: 'long',
+                    year: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  }).format(new Date(pSnap.updatedAt))}
+                </div>
+              </div>
+            )}
+            <div dangerouslySetInnerHTML={{ __html: pSnap.html }} />
           </div>
-          <div dangerouslySetInnerHTML={{ __html: printSnapshot.html }} />
-        </>
-      )}
+        ))}
     </div>
     </>
   );

@@ -58,6 +58,12 @@ export interface ImportedMarkdownNote {
 export type ImportMarkdownFileFn = (file: File) => Promise<ImportedMarkdownNote>;
 export type ExportMarkdownFileFn = (page: Page) => void;
 
+export interface NoteFindRequest {
+  query: string;
+  matchIndex: number;
+  nonce: number;
+}
+
 export interface NoteEditorProps {
   page: Page | null;
   backgroundColor: string;
@@ -65,6 +71,8 @@ export interface NoteEditorProps {
   lineWidthMode: 'comfortable' | 'wide';
   saveState: SaveState;
   viewMode: CanvasViewMode;
+  findRequest?: NoteFindRequest | null;
+  onClearFind?: () => void;
   onContentChange: (pageId: string, content: string) => void;
   onTitleChange: (pageId: string, title: string) => void;
   onBackgroundChange: (pageId: string, hexColor: string | undefined) => void;

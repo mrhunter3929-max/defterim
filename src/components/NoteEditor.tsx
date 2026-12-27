@@ -5,7 +5,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import { search, searchKeymap } from '@codemirror/search';
 import { Annotation, EditorState, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
-import { FileText, Upload } from 'lucide-react';
+import { ChevronDown, ChevronUp, FileText, Search, Upload, X } from 'lucide-react';
 import type { NoteEditorProps } from '../types/contracts';
 import {
   insertBlockMath,
@@ -17,6 +17,7 @@ import {
 import { livePreviewExtension } from '../editor/livePreviewPlugin';
 import { renderMarkdownWithLatex } from '../editor/markdownRenderer';
 import { processSmartPaste, processSmartPasteInput } from '../editor/smartPaste';
+import { findMatchesInText, normalizeSearchQuery, normalizeTurkish } from '../utils/searchEngine';
 import { EditorToolbar } from './EditorToolbar';
 
 const programmaticSyncAnnotation = Annotation.define<boolean>();
@@ -565,6 +566,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   lineWidthMode,
   saveState,
   viewMode,
+  findRequest,
+  onClearFind,
   onContentChange,
   onTitleChange,
   onBackgroundChange,
@@ -577,7 +580,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const cmContainerRef = useRef<HTMLDivElement | null>(null);
   const readPaneRef = useRef<HTMLElement | null>(null);
   const editorViewRef = useRef<EditorView | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const [editorViewState, setEditorViewState] = useState<EditorView | null>(null);
+
+  const [isFindOpen, setIsFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findActiveIndex, setFindActiveIndex] = useState(0);
 
   const activePageIdRef = useRef<string | null>(page?.id ?? null);
   const lastSyncedPageIdRef = useRef<string | null>(null);
@@ -773,6 +781,130 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const wordCount = useMemo(() => (page ? countWords(page.content) : 0), [page?.content]);
 
+  // Open In-Note Find Bar when triggered by global SearchModal
+  useEffect(() => {
+    if (!findRequest || !findRequest.query) return;
+    setIsFindOpen(true);
+    setFindQuery(findRequest.query);
+    setFindActiveIndex(Math.max(0, findRequest.matchIndex));
+  }, [findRequest?.nonce]);
+
+  const findMatches = useMemo(() => {
+    if (!isFindOpen || !page || !findQuery.trim()) return [];
+    return findMatchesInText(page.content, findQuery, 500);
+  }, [isFindOpen, page?.id, page?.content, findQuery]);
+
+  const safeFindIndex = findMatches.length > 0 ? findActiveIndex % findMatches.length : 0;
+
+  const closeFindBar = () => {
+    setIsFindOpen(false);
+    setFindQuery('');
+    setFindActiveIndex(0);
+    onClearFind?.();
+  };
+
+  // Clear DOM search marks in read pane when closed or query empty
+  useEffect(() => {
+    const article = readPaneRef.current;
+    if (!article) return;
+
+    // Remove existing search marks
+    const oldMarks = article.querySelectorAll('mark.defterim-search-mark');
+    oldMarks.forEach((mark) => {
+      const parent = mark.parentNode;
+      if (!parent) return;
+      parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
+      parent.normalize();
+    });
+
+    if (!isFindOpen || viewMode === 'live') return;
+    const normQ = normalizeSearchQuery(findQuery);
+    if (!normQ) return;
+
+    const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest('.katex') || parent.closest('script') || parent.closest('style')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return node.nodeValue && node.nodeValue.trim().length > 0
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_REJECT;
+      },
+    });
+
+    const textNodes: Text[] = [];
+    let current = walker.nextNode();
+    while (current) {
+      textNodes.push(current as Text);
+      current = walker.nextNode();
+    }
+
+    let createdCount = 0;
+    const allMarks: HTMLElement[] = [];
+
+    for (const textNode of textNodes) {
+      if (createdCount >= 500) break;
+      const raw = textNode.nodeValue || '';
+      const normRaw = normalizeTurkish(raw);
+      let pos = 0;
+      const frag = document.createDocumentFragment();
+      let foundAny = false;
+
+      while (pos <= normRaw.length - normQ.length && createdCount < 500) {
+        const idx = normRaw.indexOf(normQ, pos);
+        if (idx === -1) break;
+        foundAny = true;
+        if (idx > pos) {
+          frag.appendChild(document.createTextNode(raw.slice(pos, idx)));
+        }
+        const mark = document.createElement('mark');
+        mark.className = 'defterim-search-mark';
+        mark.textContent = raw.slice(idx, idx + normQ.length);
+        frag.appendChild(mark);
+        allMarks.push(mark);
+        createdCount += 1;
+        pos = idx + Math.max(1, normQ.length);
+      }
+
+      if (foundAny) {
+        if (pos < raw.length) {
+          frag.appendChild(document.createTextNode(raw.slice(pos)));
+        }
+        textNode.parentNode?.replaceChild(frag, textNode);
+      }
+    }
+
+    if (allMarks.length > 0) {
+      const targetMark = allMarks[safeFindIndex % allMarks.length];
+      targetMark.classList.add('is-active');
+      if (viewMode === 'read') {
+        targetMark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+  }, [isFindOpen, findQuery, safeFindIndex, viewMode, renderedHtml]);
+
+  // Select and scroll to active match inside CodeMirror (live / split modes)
+  useEffect(() => {
+    if (!isFindOpen || viewMode === 'read') return;
+    const view = editorViewRef.current;
+    if (!view || findMatches.length === 0) return;
+    const match = findMatches[safeFindIndex];
+    if (!match) return;
+    if (match.end <= view.state.doc.length) {
+      view.dispatch({
+        selection: { anchor: match.start, head: match.end },
+        effects: EditorView.scrollIntoView(match.start, { y: 'center' }),
+      });
+    }
+  }, [isFindOpen, findMatches, safeFindIndex, viewMode, page?.id]);
+
+  const stepFindMatch = (delta: number) => {
+    if (findMatches.length === 0) return;
+    setFindActiveIndex((prev) => (prev + delta + findMatches.length) % findMatches.length);
+  };
+
   return (
     <section
       className="defterim-editor-root"
@@ -785,6 +917,18 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       }
       aria-label="Not düzenleyici"
       onKeyDown={(event) => {
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+          if (page) {
+            event.preventDefault();
+            event.stopPropagation();
+            setIsFindOpen(true);
+            window.setTimeout(() => {
+              findInputRef.current?.focus();
+              findInputRef.current?.select();
+            }, 10);
+          }
+          return;
+        }
         if (event.defaultPrevented) return;
         if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'a') {
           return;
@@ -840,6 +984,70 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             : undefined
         }
       />
+
+      {isFindOpen && page && (
+        <div
+          className="defterim-find-bar"
+          data-testid="in-note-find-bar"
+          role="search"
+          aria-label="Not içinde bul"
+        >
+          <Search size={14} className="defterim-find-icon" aria-hidden="true" />
+          <input
+            ref={findInputRef}
+            type="search"
+            data-testid="in-note-find-input"
+            className="defterim-find-input"
+            placeholder="Bu notta bul..."
+            value={findQuery}
+            onChange={(e) => {
+              setFindQuery(e.target.value);
+              setFindActiveIndex(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                closeFindBar();
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                stepFindMatch(e.shiftKey ? -1 : 1);
+              }
+            }}
+          />
+          <span className="defterim-find-count" data-testid="in-note-find-count">
+            {findMatches.length > 0 ? `${safeFindIndex + 1} / ${findMatches.length}` : '0 / 0'}
+          </span>
+          <button
+            type="button"
+            className="defterim-find-btn"
+            aria-label="Önceki eşleşme"
+            title="Önceki (Shift+Enter)"
+            disabled={findMatches.length === 0}
+            onClick={() => stepFindMatch(-1)}
+          >
+            <ChevronUp size={15} />
+          </button>
+          <button
+            type="button"
+            className="defterim-find-btn"
+            aria-label="Sonraki eşleşme"
+            title="Sonraki (Enter)"
+            disabled={findMatches.length === 0}
+            onClick={() => stepFindMatch(1)}
+          >
+            <ChevronDown size={15} />
+          </button>
+          <button
+            type="button"
+            className="defterim-find-btn"
+            aria-label="Bulma çubuğunu kapat"
+            title="Kapat (Esc)"
+            onClick={closeFindBar}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
 
       {!page ? (
         <div className="defterim-empty-state">

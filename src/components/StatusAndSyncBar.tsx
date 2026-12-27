@@ -4,10 +4,12 @@ import {
   CheckCircle2,
   Cloud,
   CloudOff,
+  FileDown,
   Loader2,
   Menu,
   Palette,
   RefreshCw,
+  Search,
   Settings2,
   Wifi,
   WifiOff,
@@ -32,6 +34,9 @@ export interface StatusAndSyncBarProps {
   onSyncNow: () => void;
   onOpenSyncSettings: () => void;
   onOpenBackgroundPicker: () => void;
+  onOpenSearch: () => void;
+  onOpenPdfExport: () => void;
+  canExportPdf: boolean;
   onDismissConflict: (conflictCopyId: string) => void;
   onSelectPage: (pageId: string) => void;
 }
@@ -118,6 +123,9 @@ export const StatusAndSyncBar: React.FC<StatusAndSyncBarProps> = ({
   onSyncNow,
   onOpenSyncSettings,
   onOpenBackgroundPicker,
+  onOpenSearch,
+  onOpenPdfExport,
+  canExportPdf,
   onDismissConflict,
   onSelectPage,
 }) => {
@@ -289,6 +297,54 @@ export const StatusAndSyncBar: React.FC<StatusAndSyncBarProps> = ({
               </span>
             )}
           </div>
+
+          <button
+            type="button"
+            data-testid="open-search-button"
+            title="Notlarda Ara (Ctrl+K)"
+            aria-label="Notlarda Ara"
+            onClick={onOpenSearch}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              height: '32px',
+              padding: '0 9px',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--border-subtle)',
+              backgroundColor: 'var(--bg-surface)',
+              fontSize: '12px',
+              fontWeight: 600,
+            }}
+          >
+            <Search size={14} />
+            <span className="defterim-hide-mobile">Ara</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="topbar-pdf-button"
+            title="PDF Olarak Kaydet / Yazdır"
+            aria-label="PDF Olarak Kaydet"
+            disabled={!canExportPdf}
+            onClick={onOpenPdfExport}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              height: '32px',
+              padding: '0 9px',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--border-subtle)',
+              backgroundColor: 'var(--bg-surface)',
+              fontSize: '12px',
+              fontWeight: 600,
+              opacity: canExportPdf ? 1 : 0.5,
+            }}
+          >
+            <FileDown size={14} />
+            <span className="defterim-hide-mobile">PDF</span>
+          </button>
 
           <button
             type="button"
