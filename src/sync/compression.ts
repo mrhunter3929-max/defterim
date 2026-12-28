@@ -99,6 +99,7 @@ export async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit = {},
   timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+  stepLabel?: string,
 ): Promise<Response> {
   const controller = new AbortController();
   const callerSignal = init.signal;
@@ -123,8 +124,11 @@ export async function fetchWithTimeout(
     });
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
+      const secs = Math.round(timeoutMs / 1000);
       throw new Error(
-        'Bulut bağlantısı zaman aşımına uğradı. İnternet bağlantınızı kontrol edip tekrar deneyin.',
+        stepLabel
+          ? `Bulut bağlantısı zaman aşımına uğradı (${stepLabel}, ${secs} sn). İnternet bağlantınızı kontrol edip tekrar deneyin.`
+          : `Bulut bağlantısı zaman aşımına uğradı (${secs} sn). İnternet bağlantınızı kontrol edip tekrar deneyin.`,
       );
     }
     throw error;

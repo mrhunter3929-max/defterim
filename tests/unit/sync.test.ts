@@ -742,12 +742,98 @@ describe('Cloud Sync Providers & 3-Way Sync Engine (Milestone 1)', () => {
       });
 
       const pullPromise = provider.pull();
-      const assertion = expect(pullPromise).rejects.toThrow(/zaman aşımına/i);
+      const assertion = expect(pullPromise).rejects.toThrow(/zaman aşımına.*Buluttan indirme/i);
       await vi.advanceTimersByTimeAsync(46_000);
       await assertion;
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('splits large multi-page Gist push into <=250 KB batches with index committed last', async () => {
+    const makeIncompressibleText = (seed: number, length: number): string => {
+      let x = seed >>> 0;
+      const chars: string[] = [];
+      for (let i = 0; i < length; i += 1) {
+        x = (x * 1664525 + 1013904223) >>> 0;
+        chars.push(String.fromCharCode(33 + (x % 90)));
+      }
+      return chars.join('');
+    };
+
+    const { notebook, section, page } = makeBaseData(1000);
+    const bigPages: Page[] = [1, 2, 3].map((n) => {
+      const content = makeIncompressibleText(n * 12345, 110_000);
+      return {
+        ...page,
+        id: `big-page-${n}`,
+        title: `Büyük Not ${n}`,
+        content,
+        contentHash: computeContentHash(content),
+      };
+    });
+
+    const bigVault: SyncVault = {
+      schemaVersion: 1,
+      deviceId: 'dev-batch',
+      exportedAt: 3000,
+      vaultRevision: 1,
+      vaultEpoch: 2,
+      notebooks: [notebook],
+      sections: [section],
+      pages: bigPages,
+      theme: {
+        appBackgroundColor: '#FAF7F0',
+        sidebarAccentColor: '#7719AA',
+        fontSizePx: 16,
+        lineWidthMode: 'comfortable',
+        updatedAt: 1000,
+        revision: 1,
+      },
+    };
+
+    const storedFiles: Record<string, { content: string }> = {};
+    const requestLog: Array<{ method: string; keys: string[] }> = [];
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (method === 'POST' || method === 'PATCH') {
+        const body = JSON.parse(String(init?.body)) as {
+          files: Record<string, { content: string } | null>;
+        };
+        requestLog.push({ method, keys: Object.keys(body.files) });
+        for (const [k, v] of Object.entries(body.files)) {
+          if (v === null) delete storedFiles[k];
+          else storedFiles[k] = v;
+        }
+        return new Response(JSON.stringify({ id: 'gist-batched', files: storedFiles }), {
+          status: method === 'POST' ? 201 : 200,
+          headers: { ETag: '"etag-batched"' },
+        });
+      }
+      return new Response(JSON.stringify({ id: 'gist-batched', files: storedFiles }), {
+        status: 200,
+        headers: { ETag: '"etag-batched"' },
+      });
+    });
+
+    const provider = new GitHubGistProvider({
+      token: 'ghp_test',
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+    const res = await provider.push(bigVault);
+    expect(res.remoteId).toBe('gist-batched');
+    expect(requestLog.length).toBeGreaterThanOrEqual(3);
+    expect(requestLog[0].method).toBe('POST');
+    expect(requestLog[requestLog.length - 1].method).toBe('PATCH');
+    expect(requestLog[requestLog.length - 1].keys).toContain('defterim-index.json');
+    expect(requestLog[0].keys).not.toContain('defterim-index.json');
+
+    const pulled = await provider.pull();
+    expect(pulled.vault?.pages).toHaveLength(3);
+    expect(pulled.vault?.pages.find((p) => p.id === 'big-page-2')?.content).toBe(
+      bigPages[1].content,
+    );
   });
 
   it('remains compatible with legacy v1 chunked Gist vaults on pull', async () => {

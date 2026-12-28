@@ -22,6 +22,7 @@ const PAGE_FILE_PREFIX = 'defterim-page-';
 const TEST_TIMEOUT_MS = 25_000;
 const PULL_TIMEOUT_MS = 45_000;
 const PUSH_TIMEOUT_MS = 60_000;
+const MAX_PATCH_BATCH_BYTES = 250 * 1024;
 
 interface GistFileEntry {
   filename?: string;
@@ -160,6 +161,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
         file.raw_url,
         { method: 'GET' },
         PULL_TIMEOUT_MS,
+        'Sayfa indirme',
       );
       if (!rawRes.ok) {
         throw new Error(`Gist ham dosyası indirilemedi (HTTP ${rawRes.status}).`);
@@ -177,6 +179,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
         file.raw_url,
         { method: 'GET' },
         PULL_TIMEOUT_MS,
+        'Sayfa indirme',
       );
       if (!rawRes.ok) {
         throw new Error(`Gist dosyası indirilemedi (HTTP ${rawRes.status}).`);
@@ -218,6 +221,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
           headers: this.buildHeaders(),
         },
         TEST_TIMEOUT_MS,
+        'Bağlantı testi',
       );
 
       if (userRes.status === 401 || userRes.status === 403) {
@@ -245,6 +249,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
             headers: this.buildHeaders(),
           },
           TEST_TIMEOUT_MS,
+          'Bağlantı testi',
         );
         if (!gistRes.ok) {
           return {
@@ -295,6 +300,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
         headers: this.buildHeaders(extraHeaders),
       },
       PULL_TIMEOUT_MS,
+      'Buluttan indirme',
     );
 
     if (res.status === 304) {
@@ -454,7 +460,6 @@ export class GitHubGistProvider implements CloudSyncProvider {
     const forceFull =
       !isUpdate || Boolean(options?.forceFull) || this.lastKnownRemoteFiles.size === 0;
 
-    const files: Record<string, { content: string } | null> = {};
     const indexPages: V2PageIndexEntry[] = [];
     const activePageFiles = new Set<string>();
     const nextSignatures = new Map<string, string>();
@@ -497,10 +502,6 @@ export class GitHubGistProvider implements CloudSyncProvider {
       }),
     );
 
-    for (const entry of compressedEntries) {
-      files[entry.fileName] = { content: entry.content };
-    }
-
     const indexPayload: V2VaultIndex = {
       formatVersion: 2,
       schemaVersion: 1,
@@ -513,55 +514,126 @@ export class GitHubGistProvider implements CloudSyncProvider {
       theme: sanitized.theme,
       pages: indexPages,
     };
-    files[INDEX_FILENAME] = { content: JSON.stringify(indexPayload) };
+    const indexEntry = { content: JSON.stringify(indexPayload) };
 
+    const deletions: Record<string, null> = {};
     if (isUpdate) {
       for (const existingName of this.lastKnownRemoteFiles) {
         if (
           isObsoleteLegacyFile(existingName) ||
           (existingName.startsWith(PAGE_FILE_PREFIX) && !activePageFiles.has(existingName))
         ) {
-          files[existingName] = null;
+          deletions[existingName] = null;
         }
       }
     }
 
-    const url = isUpdate ? `${GITHUB_API_BASE}/gists/${this.gistId}` : `${GITHUB_API_BASE}/gists`;
-    const method = isUpdate ? 'PATCH' : 'POST';
-    const body = isUpdate
-      ? { files }
-      : {
-          description: 'Defterim Not Defteri — Bulut Eşitleme Kasası',
-          public: false,
-          files,
-        };
+    const encoder = new TextEncoder();
+    const sendGistRequest = async (
+      requestFiles: Record<string, { content: string } | null>,
+      forceCreate: boolean,
+    ): Promise<GistApiResponse & { __etag?: string }> => {
+      const targetUrl = forceCreate
+        ? `${GITHUB_API_BASE}/gists`
+        : `${GITHUB_API_BASE}/gists/${this.gistId}`;
+      const method = forceCreate ? 'POST' : 'PATCH';
+      const payload = forceCreate
+        ? {
+            description: 'Defterim Not Defteri — Bulut Eşitleme Kasası',
+            public: false,
+            files: requestFiles,
+          }
+        : { files: requestFiles };
+      const bodyStr = JSON.stringify(payload);
+      const payloadBytes = encoder.encode(bodyStr).byteLength;
+      const fileCount = Object.keys(requestFiles).length;
+      const stepLabel = `Buluta yükleme (${fileCount} dosya, ${Math.max(1, Math.round(payloadBytes / 1024))} KB)`;
 
-    const res = await fetchWithTimeout(
-      this.fetchFn,
-      url,
-      {
-        method,
-        headers: this.buildHeaders({
-          'Content-Type': 'application/json',
-        }),
-        body: JSON.stringify(body),
-      },
-      PUSH_TIMEOUT_MS,
-    );
+      const res = await fetchWithTimeout(
+        this.fetchFn,
+        targetUrl,
+        {
+          method,
+          headers: this.buildHeaders({
+            'Content-Type': 'application/json',
+          }),
+          body: bodyStr,
+        },
+        PUSH_TIMEOUT_MS,
+        stepLabel,
+      );
 
-    if (!res.ok) {
-      throw new Error(`GitHub Gist yükleme hatası (HTTP ${res.status}).`);
+      if (!res.ok) {
+        throw new Error(`GitHub Gist yükleme hatası (HTTP ${res.status}).`);
+      }
+
+      const data = (await res.json()) as GistApiResponse;
+      if (forceCreate || !this.gistId) {
+        this.gistId = data.id;
+      }
+      const responseEtag = res.headers?.get?.('ETag') ?? data.updated_at;
+      return { ...data, __etag: responseEtag };
+    };
+
+    const totalBytes =
+      encoder.encode(indexEntry.content).byteLength +
+      compressedEntries.reduce(
+        (sum, entry) => sum + encoder.encode(entry.content).byteLength,
+        0,
+      );
+
+    let lastResponse: GistApiResponse & { __etag?: string };
+
+    if (totalBytes <= MAX_PATCH_BATCH_BYTES || compressedEntries.length <= 1) {
+      const singleFiles: Record<string, { content: string } | null> = {};
+      for (const entry of compressedEntries) {
+        singleFiles[entry.fileName] = { content: entry.content };
+      }
+      singleFiles[INDEX_FILENAME] = indexEntry;
+      Object.assign(singleFiles, deletions);
+      lastResponse = await sendGistRequest(singleFiles, !isUpdate);
+    } else {
+      // Split large multi-page pushes into <= 250 KB sequential batches so GitHub Gist stays responsive
+      const batches: Array<Record<string, { content: string }>> = [];
+      let currentBatch: Record<string, { content: string }> = {};
+      let currentBatchBytes = 0;
+
+      for (const entry of compressedEntries) {
+        const entryBytes = encoder.encode(entry.content).byteLength;
+        if (
+          Object.keys(currentBatch).length > 0 &&
+          currentBatchBytes + entryBytes > MAX_PATCH_BATCH_BYTES
+        ) {
+          batches.push(currentBatch);
+          currentBatch = {};
+          currentBatchBytes = 0;
+        }
+        currentBatch[entry.fileName] = { content: entry.content };
+        currentBatchBytes += entryBytes;
+      }
+      if (Object.keys(currentBatch).length > 0) {
+        batches.push(currentBatch);
+      }
+
+      for (let i = 0; i < batches.length; i += 1) {
+        const createHere = !isUpdate && i === 0;
+        await sendGistRequest(batches[i], createHere);
+      }
+
+      // Commit defterim-index.json + deletions atomically as the final PATCH
+      const finalFiles: Record<string, { content: string } | null> = {
+        [INDEX_FILENAME]: indexEntry,
+        ...deletions,
+      };
+      lastResponse = await sendGistRequest(finalFiles, false);
     }
 
-    const data = (await res.json()) as GistApiResponse;
-    this.gistId = data.id;
     this.lastKnownRemoteFiles = new Set([INDEX_FILENAME, ...activePageFiles]);
     this.lastRemotePageSignatures = nextSignatures;
 
-    const responseEtag = res.headers?.get?.('ETag') ?? data.updated_at;
     return {
-      remoteId: data.id,
-      etag: responseEtag,
+      remoteId: lastResponse.id,
+      etag: lastResponse.__etag,
     };
   }
 }

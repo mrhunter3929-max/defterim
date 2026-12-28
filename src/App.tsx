@@ -773,7 +773,21 @@ export const App: React.FC = () => {
   const handleSaveSyncConfig = useCallback(async (nextConfig: SyncConfig) => {
     const storage = storageRef.current;
     if (!storage) return;
-    const saved = await storage.saveSyncConfig(nextConfig);
+    const prev = syncConfigRef.current;
+    const targetChanged =
+      nextConfig.provider !== prev.provider ||
+      (nextConfig.gistId?.trim() || '') !== (prev.gistId?.trim() || '') ||
+      (nextConfig.httpEndpoint?.trim() || '') !== (prev.httpEndpoint?.trim() || '');
+    const normalized: SyncConfig = targetChanged
+      ? {
+          ...nextConfig,
+          lastEtag: undefined,
+          vaultEpoch: 0,
+          lastSyncedRevision: 0,
+          lastSyncedHashes: {},
+        }
+      : nextConfig;
+    const saved = await storage.saveSyncConfig(normalized);
     setSyncConfig(saved);
   }, []);
 
