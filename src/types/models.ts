@@ -67,6 +67,7 @@ export interface SyncConfig {
   autoSyncIntervalMs: number;
   lastSyncedAt?: number;
   lastSyncedRevision: number;
+  vaultEpoch?: number;
   lastSyncedHashes: Record<string, string>;
   lastEtag?: string;
 }
@@ -76,6 +77,7 @@ export interface SyncVault {
   deviceId: string;
   exportedAt: number;
   vaultRevision: number;
+  vaultEpoch?: number;
   notebooks: Notebook[];
   sections: Section[];
   pages: Page[];
@@ -101,8 +103,16 @@ export interface SyncResult {
 export interface CloudSyncProvider {
   readonly type: SyncProviderType;
   testConnection(): Promise<{ ok: boolean; message: string }>;
-  pull(): Promise<{ vault: SyncVault | null; etag?: string }>;
-  push(vault: SyncVault, etag?: string): Promise<{ remoteId: string; etag?: string }>;
+  pull(options?: { ifNoneMatch?: string }): Promise<{
+    vault: SyncVault | null;
+    etag?: string;
+    notModified?: boolean;
+  }>;
+  push(
+    vault: SyncVault,
+    etag?: string,
+    options?: { forceFull?: boolean },
+  ): Promise<{ remoteId: string; etag?: string }>;
 }
 
 export interface DirtyBufferEntry {

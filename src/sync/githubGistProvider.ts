@@ -1,10 +1,27 @@
-import type { CloudSyncProvider, SyncVault } from '../types/models';
+import type {
+  CloudSyncProvider,
+  Notebook,
+  Page,
+  Section,
+  SyncVault,
+  ThemeSettings,
+} from '../types/models';
+import {
+  compressToBase64,
+  decompressFromBase64,
+  fetchWithTimeout,
+  type SyncPayloadEncoding,
+} from './compression';
 
 const GITHUB_API_BASE = 'https://api.github.com';
-const CHUNK_BYTE_LIMIT = 800 * 1024;
-const SINGLE_FILE_BYTE_LIMIT = 850 * 1024;
 const VAULT_FILENAME = 'defterim-vault.json';
 const MANIFEST_FILENAME = 'defterim-manifest.json';
+const INDEX_FILENAME = 'defterim-index.json';
+const PAGE_FILE_PREFIX = 'defterim-page-';
+
+const TEST_TIMEOUT_MS = 15_000;
+const PULL_TIMEOUT_MS = 20_000;
+const PUSH_TIMEOUT_MS = 25_000;
 
 interface GistFileEntry {
   filename?: string;
@@ -26,6 +43,34 @@ interface ChunkManifest {
   totalBytes: number;
 }
 
+interface V2PageIndexEntry {
+  id: string;
+  file: string;
+  sig: string;
+  contentHash: string;
+  updatedAt: number;
+  deletedAt?: number;
+}
+
+interface V2VaultIndex {
+  formatVersion: 2;
+  schemaVersion: 1;
+  deviceId: string;
+  exportedAt: number;
+  vaultRevision: number;
+  vaultEpoch: number;
+  notebooks: Notebook[];
+  sections: Section[];
+  theme: ThemeSettings;
+  pages: V2PageIndexEntry[];
+}
+
+interface V2CompressedPageFile {
+  v: 2;
+  e: SyncPayloadEncoding;
+  d: string;
+}
+
 export interface GitHubGistProviderOptions {
   token: string;
   gistId?: string;
@@ -38,6 +83,7 @@ export function sanitizeVaultForSync(vault: SyncVault): SyncVault {
     deviceId: String(vault.deviceId || ''),
     exportedAt: Number(vault.exportedAt || Date.now()),
     vaultRevision: Number(vault.vaultRevision || 0),
+    vaultEpoch: Number(vault.vaultEpoch || 0),
     notebooks: Array.isArray(vault.notebooks) ? vault.notebooks.map((n) => ({ ...n })) : [],
     sections: Array.isArray(vault.sections) ? vault.sections.map((s) => ({ ...s })) : [],
     pages: Array.isArray(vault.pages) ? vault.pages.map((p) => ({ ...p })) : [],
@@ -52,57 +98,30 @@ export function sanitizeVaultForSync(vault: SyncVault): SyncVault {
   };
 }
 
-function splitUtf8SafeChunks(text: string, maxBytesPerChunk: number): string[] {
-  const encoder = new TextEncoder();
-  if (encoder.encode(text).byteLength <= maxBytesPerChunk) {
-    return [text];
-  }
+export function pageFileName(pageId: string): string {
+  const safeId = pageId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${PAGE_FILE_PREFIX}${safeId}.json`;
+}
 
-  const chunks: string[] = [];
-  let start = 0;
+export function pageSyncSignature(page: Page): string {
+  return [
+    page.contentHash ?? '',
+    page.title ?? '',
+    page.sectionId ?? '',
+    page.backgroundColor ?? '',
+    page.pinned ? '1' : '0',
+    String(page.order ?? 0),
+    String(page.updatedAt ?? 0),
+    String(page.deletedAt ?? 0),
+  ].join('|');
+}
 
-  while (start < text.length) {
-    // Conservative char estimate (1..3 bytes per UTF-16 code unit)
-    let end = Math.min(text.length, start + Math.floor(maxBytesPerChunk / 3));
-    if (end === start) {
-      end = Math.min(text.length, start + 1);
-    }
-
-    // Grow greedily in larger steps when possible
-    while (end < text.length) {
-      const candidateEnd = Math.min(text.length, end + Math.floor(maxBytesPerChunk / 4));
-      if (candidateEnd <= end) break;
-      const candidateBytes = encoder.encode(text.slice(start, candidateEnd)).byteLength;
-      if (candidateBytes <= maxBytesPerChunk) {
-        end = candidateEnd;
-      } else {
-        break;
-      }
-    }
-
-    // Fine-tune forward by smaller steps
-    while (end < text.length) {
-      const nextStep = Math.min(text.length, end + 4096);
-      if (encoder.encode(text.slice(start, nextStep)).byteLength <= maxBytesPerChunk) {
-        end = nextStep;
-      } else {
-        break;
-      }
-    }
-
-    // Avoid splitting a UTF-16 surrogate pair
-    if (end < text.length) {
-      const prevCode = text.charCodeAt(end - 1);
-      if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
-        end -= 1;
-      }
-    }
-
-    chunks.push(text.slice(start, end));
-    start = end;
-  }
-
-  return chunks;
+function isObsoleteLegacyFile(filename: string): boolean {
+  return (
+    filename === VAULT_FILENAME ||
+    filename === MANIFEST_FILENAME ||
+    /^defterim-part-\d+\.json$/.test(filename)
+  );
 }
 
 export class GitHubGistProvider implements CloudSyncProvider {
@@ -110,6 +129,8 @@ export class GitHubGistProvider implements CloudSyncProvider {
   private token: string;
   private gistId?: string;
   private fetchFn: typeof fetch;
+  private lastKnownRemoteFiles = new Set<string>();
+  private lastRemotePageSignatures = new Map<string, string>();
 
   constructor(options: GitHubGistProviderOptions) {
     this.token = options.token.trim();
@@ -134,9 +155,12 @@ export class GitHubGistProvider implements CloudSyncProvider {
     if (!file) return null;
 
     if (file.truncated === true && file.raw_url) {
-      const rawRes = await this.fetchFn(file.raw_url, {
-        method: 'GET',
-      });
+      const rawRes = await fetchWithTimeout(
+        this.fetchFn,
+        file.raw_url,
+        { method: 'GET' },
+        PULL_TIMEOUT_MS,
+      );
       if (!rawRes.ok) {
         throw new Error(`Gist ham dosyası indirilemedi (HTTP ${rawRes.status}).`);
       }
@@ -148,9 +172,12 @@ export class GitHubGistProvider implements CloudSyncProvider {
     }
 
     if (file.raw_url) {
-      const rawRes = await this.fetchFn(file.raw_url, {
-        method: 'GET',
-      });
+      const rawRes = await fetchWithTimeout(
+        this.fetchFn,
+        file.raw_url,
+        { method: 'GET' },
+        PULL_TIMEOUT_MS,
+      );
       if (!rawRes.ok) {
         throw new Error(`Gist dosyası indirilemedi (HTTP ${rawRes.status}).`);
       }
@@ -158,6 +185,20 @@ export class GitHubGistProvider implements CloudSyncProvider {
     }
 
     return null;
+  }
+
+  private async parseV2PageFile(raw: string): Promise<Page> {
+    const parsed = JSON.parse(raw) as Partial<V2CompressedPageFile> & Partial<Page>;
+    if (
+      parsed &&
+      parsed.v === 2 &&
+      (parsed.e === 'gzip+b64' || parsed.e === 'plain') &&
+      typeof parsed.d === 'string'
+    ) {
+      const jsonText = await decompressFromBase64(parsed.d, parsed.e);
+      return JSON.parse(jsonText) as Page;
+    }
+    return parsed as Page;
   }
 
   async testConnection(): Promise<{ ok: boolean; message: string }> {
@@ -169,10 +210,15 @@ export class GitHubGistProvider implements CloudSyncProvider {
     }
 
     try {
-      const userRes = await this.fetchFn(`${GITHUB_API_BASE}/user`, {
-        method: 'GET',
-        headers: this.buildHeaders(),
-      });
+      const userRes = await fetchWithTimeout(
+        this.fetchFn,
+        `${GITHUB_API_BASE}/user`,
+        {
+          method: 'GET',
+          headers: this.buildHeaders(),
+        },
+        TEST_TIMEOUT_MS,
+      );
 
       if (userRes.status === 401 || userRes.status === 403) {
         return {
@@ -191,10 +237,15 @@ export class GitHubGistProvider implements CloudSyncProvider {
       const userData = (await userRes.json()) as { login?: string };
 
       if (this.gistId) {
-        const gistRes = await this.fetchFn(`${GITHUB_API_BASE}/gists/${this.gistId}`, {
-          method: 'GET',
-          headers: this.buildHeaders(),
-        });
+        const gistRes = await fetchWithTimeout(
+          this.fetchFn,
+          `${GITHUB_API_BASE}/gists/${this.gistId}`,
+          {
+            method: 'GET',
+            headers: this.buildHeaders(),
+          },
+          TEST_TIMEOUT_MS,
+        );
         if (!gistRes.ok) {
           return {
             ok: false,
@@ -219,7 +270,11 @@ export class GitHubGistProvider implements CloudSyncProvider {
     }
   }
 
-  async pull(): Promise<{ vault: SyncVault | null; etag?: string }> {
+  async pull(options?: { ifNoneMatch?: string }): Promise<{
+    vault: SyncVault | null;
+    etag?: string;
+    notModified?: boolean;
+  }> {
     if (!this.token) {
       throw new Error('GitHub belirteci tanımlı değil.');
     }
@@ -227,12 +282,32 @@ export class GitHubGistProvider implements CloudSyncProvider {
       return { vault: null };
     }
 
-    const res = await this.fetchFn(`${GITHUB_API_BASE}/gists/${this.gistId}`, {
-      method: 'GET',
-      headers: this.buildHeaders(),
-    });
+    const extraHeaders: Record<string, string> = {};
+    if (options?.ifNoneMatch) {
+      extraHeaders['If-None-Match'] = options.ifNoneMatch;
+    }
+
+    const res = await fetchWithTimeout(
+      this.fetchFn,
+      `${GITHUB_API_BASE}/gists/${this.gistId}`,
+      {
+        method: 'GET',
+        headers: this.buildHeaders(extraHeaders),
+      },
+      PULL_TIMEOUT_MS,
+    );
+
+    if (res.status === 304) {
+      return {
+        vault: null,
+        etag: options?.ifNoneMatch,
+        notModified: true,
+      };
+    }
 
     if (res.status === 404) {
+      this.lastKnownRemoteFiles.clear();
+      this.lastRemotePageSignatures.clear();
       return { vault: null };
     }
 
@@ -244,6 +319,59 @@ export class GitHubGistProvider implements CloudSyncProvider {
     const data = (await res.json()) as GistApiResponse;
     const files = data.files ?? {};
 
+    this.lastKnownRemoteFiles = new Set(Object.keys(files));
+    this.lastRemotePageSignatures.clear();
+
+    // v2 per-page delta + gzip format
+    const indexRaw = await this.readGistFileContent(files[INDEX_FILENAME]);
+    if (indexRaw) {
+      let parsedIndex: Partial<V2VaultIndex> | null = null;
+      try {
+        parsedIndex = JSON.parse(indexRaw) as Partial<V2VaultIndex>;
+      } catch {
+        parsedIndex = null;
+      }
+
+      if (parsedIndex && parsedIndex.formatVersion === 2 && Array.isArray(parsedIndex.pages)) {
+        const entries = parsedIndex.pages;
+        const loadedPages = await Promise.all(
+          entries.map(async (entry) => {
+            const pageFile = files[entry.file];
+            const raw = await this.readGistFileContent(pageFile);
+            if (raw === null) {
+              throw new Error(`Sayfa dosyası eksik (${entry.file}).`);
+            }
+            const page = await this.parseV2PageFile(raw);
+            return { entry, page };
+          }),
+        );
+
+        const pages: Page[] = [];
+        for (const { entry, page } of loadedPages) {
+          pages.push(page);
+          this.lastRemotePageSignatures.set(page.id, entry.sig || pageSyncSignature(page));
+        }
+
+        const vault = sanitizeVaultForSync({
+          schemaVersion: 1,
+          deviceId: String(parsedIndex.deviceId ?? ''),
+          exportedAt: Number(parsedIndex.exportedAt ?? Date.now()),
+          vaultRevision: Number(parsedIndex.vaultRevision ?? 0),
+          vaultEpoch: Number(parsedIndex.vaultEpoch ?? 0),
+          notebooks: Array.isArray(parsedIndex.notebooks) ? parsedIndex.notebooks : [],
+          sections: Array.isArray(parsedIndex.sections) ? parsedIndex.sections : [],
+          pages,
+          theme: parsedIndex.theme as ThemeSettings,
+        });
+
+        return {
+          vault,
+          etag: etag ?? data.updated_at,
+        };
+      }
+    }
+
+    // Legacy v1 fallback (single file or chunked manifest + parts)
     const manifestRaw = await this.readGistFileContent(files[MANIFEST_FILENAME]);
     const singleRaw = await this.readGistFileContent(files[VAULT_FILENAME]);
 
@@ -279,15 +407,17 @@ export class GitHubGistProvider implements CloudSyncProvider {
     }
 
     if (parsedManifest && parsedManifest.partCount > 0) {
-      const parts: string[] = [];
-      for (let i = 0; i < parsedManifest.partCount; i += 1) {
-        const partFile = files[`defterim-part-${i}.json`];
-        const partText = await this.readGistFileContent(partFile);
-        if (partText === null) {
-          throw new Error(`Parçalı Gist verisi eksik (defterim-part-${i}.json).`);
-        }
-        parts.push(partText);
-      }
+      const partIndices = Array.from({ length: parsedManifest.partCount }, (_, i) => i);
+      const parts = await Promise.all(
+        partIndices.map(async (i) => {
+          const partFile = files[`defterim-part-${i}.json`];
+          const partText = await this.readGistFileContent(partFile);
+          if (partText === null) {
+            throw new Error(`Parçalı Gist verisi eksik (defterim-part-${i}.json).`);
+          }
+          return partText;
+        }),
+      );
 
       const fullJson = parts.join('');
       const assembled = JSON.parse(fullJson) as SyncVault;
@@ -310,42 +440,92 @@ export class GitHubGistProvider implements CloudSyncProvider {
     };
   }
 
-  async push(vault: SyncVault, _etag?: string): Promise<{ remoteId: string; etag?: string }> {
+  async push(
+    vault: SyncVault,
+    _etag?: string,
+    options?: { forceFull?: boolean },
+  ): Promise<{ remoteId: string; etag?: string }> {
     if (!this.token) {
       throw new Error('GitHub belirteci tanımlı değil.');
     }
 
     const sanitized = sanitizeVaultForSync(vault);
-    const json = JSON.stringify(sanitized);
-    const byteLength = new TextEncoder().encode(json).byteLength;
+    const isUpdate = Boolean(this.gistId);
+    const forceFull =
+      !isUpdate || Boolean(options?.forceFull) || this.lastKnownRemoteFiles.size === 0;
 
-    const files: Record<string, { content: string }> = {};
+    const files: Record<string, { content: string } | null> = {};
+    const indexPages: V2PageIndexEntry[] = [];
+    const activePageFiles = new Set<string>();
+    const nextSignatures = new Map<string, string>();
 
-    if (byteLength <= SINGLE_FILE_BYTE_LIMIT) {
-      files[VAULT_FILENAME] = { content: json };
-    } else {
-      const chunks = splitUtf8SafeChunks(json, CHUNK_BYTE_LIMIT);
-      const manifest: ChunkManifest = {
-        version: 1,
-        partCount: chunks.length,
-        exportedAt: sanitized.exportedAt,
-        totalBytes: byteLength,
-      };
+    const pagesToUpload: Array<{ page: Page; fileName: string; sig: string }> = [];
 
-      files[MANIFEST_FILENAME] = { content: JSON.stringify(manifest) };
-      files[VAULT_FILENAME] = {
-        content: JSON.stringify({
-          chunked: true,
-          exportedAt: sanitized.exportedAt,
-        }),
-      };
-
-      chunks.forEach((chunk, index) => {
-        files[`defterim-part-${index}.json`] = { content: chunk };
+    for (const page of sanitized.pages) {
+      const fileName = pageFileName(page.id);
+      const sig = pageSyncSignature(page);
+      activePageFiles.add(fileName);
+      nextSignatures.set(page.id, sig);
+      indexPages.push({
+        id: page.id,
+        file: fileName,
+        sig,
+        contentHash: page.contentHash,
+        updatedAt: page.updatedAt,
+        ...(page.deletedAt ? { deletedAt: page.deletedAt } : {}),
       });
+
+      const needsUpload =
+        forceFull ||
+        !this.lastKnownRemoteFiles.has(fileName) ||
+        this.lastRemotePageSignatures.get(page.id) !== sig;
+
+      if (needsUpload) {
+        pagesToUpload.push({ page, fileName, sig });
+      }
     }
 
-    const isUpdate = Boolean(this.gistId);
+    const compressedEntries = await Promise.all(
+      pagesToUpload.map(async ({ page, fileName }) => {
+        const compressed = await compressToBase64(JSON.stringify(page));
+        const envelope: V2CompressedPageFile = {
+          v: 2,
+          e: compressed.encoding,
+          d: compressed.data,
+        };
+        return { fileName, content: JSON.stringify(envelope) };
+      }),
+    );
+
+    for (const entry of compressedEntries) {
+      files[entry.fileName] = { content: entry.content };
+    }
+
+    const indexPayload: V2VaultIndex = {
+      formatVersion: 2,
+      schemaVersion: 1,
+      deviceId: sanitized.deviceId,
+      exportedAt: sanitized.exportedAt,
+      vaultRevision: sanitized.vaultRevision,
+      vaultEpoch: sanitized.vaultEpoch ?? 0,
+      notebooks: sanitized.notebooks,
+      sections: sanitized.sections,
+      theme: sanitized.theme,
+      pages: indexPages,
+    };
+    files[INDEX_FILENAME] = { content: JSON.stringify(indexPayload) };
+
+    if (isUpdate) {
+      for (const existingName of this.lastKnownRemoteFiles) {
+        if (
+          isObsoleteLegacyFile(existingName) ||
+          (existingName.startsWith(PAGE_FILE_PREFIX) && !activePageFiles.has(existingName))
+        ) {
+          files[existingName] = null;
+        }
+      }
+    }
+
     const url = isUpdate ? `${GITHUB_API_BASE}/gists/${this.gistId}` : `${GITHUB_API_BASE}/gists`;
     const method = isUpdate ? 'PATCH' : 'POST';
     const body = isUpdate
@@ -356,13 +536,18 @@ export class GitHubGistProvider implements CloudSyncProvider {
           files,
         };
 
-    const res = await this.fetchFn(url, {
-      method,
-      headers: this.buildHeaders({
-        'Content-Type': 'application/json',
-      }),
-      body: JSON.stringify(body),
-    });
+    const res = await fetchWithTimeout(
+      this.fetchFn,
+      url,
+      {
+        method,
+        headers: this.buildHeaders({
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify(body),
+      },
+      PUSH_TIMEOUT_MS,
+    );
 
     if (!res.ok) {
       throw new Error(`GitHub Gist yükleme hatası (HTTP ${res.status}).`);
@@ -370,8 +555,10 @@ export class GitHubGistProvider implements CloudSyncProvider {
 
     const data = (await res.json()) as GistApiResponse;
     this.gistId = data.id;
-    const responseEtag = res.headers?.get?.('ETag') ?? data.updated_at;
+    this.lastKnownRemoteFiles = new Set([INDEX_FILENAME, ...activePageFiles]);
+    this.lastRemotePageSignatures = nextSignatures;
 
+    const responseEtag = res.headers?.get?.('ETag') ?? data.updated_at;
     return {
       remoteId: data.id,
       etag: responseEtag,

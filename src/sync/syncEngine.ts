@@ -163,7 +163,10 @@ export function createSyncService(
     return provider.testConnection();
   };
 
-  const buildLocalVault = async (vaultRevision: number): Promise<SyncVault> => {
+  const buildLocalVault = async (
+    vaultRevision: number,
+    vaultEpoch: number,
+  ): Promise<SyncVault> => {
     const [notebooks, sections, pages, theme] = await Promise.all([
       storage.getNotebooks(true),
       storage.getSections(undefined, true),
@@ -184,6 +187,7 @@ export function createSyncService(
       deviceId,
       exportedAt: Date.now(),
       vaultRevision,
+      vaultEpoch,
       notebooks,
       sections,
       pages,
@@ -433,7 +437,95 @@ export function createSyncService(
     return { pushed, pulled, conflicts, needsPush };
   };
 
+  const applyCloudReplacement = async (
+    remoteVault: SyncVault,
+    config: SyncConfig,
+    provider: CloudSyncProvider,
+    remoteEtag?: string,
+    detail = 'Buluttan sıfırlandı ve eşitlendi',
+  ): Promise<SyncResult> => {
+    if (typeof storage.clearWorkspaceData === 'function') {
+      await storage.clearWorkspaceData();
+    } else {
+      const existingPages = await storage.getPages(undefined, true);
+      for (const p of existingPages) await storage.deletePage(p.id);
+      const existingSecs = await storage.getSections(undefined, true);
+      for (const s of existingSecs) await storage.deleteSection(s.id);
+      const existingNbs = await storage.getNotebooks(true);
+      for (const n of existingNbs) await storage.deleteNotebook(n.id);
+    }
+
+    const activeNotebooks = remoteVault.notebooks.filter((n) => !n.deletedAt);
+    const activeSections = remoteVault.sections.filter((s) => !s.deletedAt);
+    const activePages = remoteVault.pages.filter((p) => !p.deletedAt);
+
+    for (const nb of activeNotebooks) {
+      await storage.saveNotebook(nb);
+    }
+    for (const sec of activeSections) {
+      await storage.saveSection(sec);
+    }
+
+    const nextHashes: Record<string, string> = {};
+    for (const page of activePages) {
+      const saved = await storage.savePage({
+        ...page,
+        contentHash: computeContentHash(page.content),
+      });
+      nextHashes[saved.id] = effectiveHash(saved);
+    }
+
+    if (remoteVault.theme) {
+      await storage.saveThemeSettings(remoteVault.theme);
+    }
+
+    const syncedAt = Date.now();
+    const updatedConfig: SyncConfig = {
+      ...config,
+      gistId:
+        provider instanceof GitHubGistProvider
+          ? provider.getGistId() ?? config.gistId
+          : config.gistId,
+      lastSyncedAt: syncedAt,
+      lastSyncedRevision: remoteVault.vaultRevision ?? config.lastSyncedRevision ?? 0,
+      vaultEpoch: remoteVault.vaultEpoch ?? config.vaultEpoch ?? 0,
+      lastSyncedHashes: nextHashes,
+      lastEtag: remoteEtag ?? config.lastEtag,
+    };
+
+    await storage.saveSyncConfig(updatedConfig);
+    setPendingSyncFlag(false);
+    onStateChange?.('synced', detail);
+
+    return {
+      pushed: 0,
+      pulled: activePages.length,
+      conflicts: [],
+      syncedAt,
+      remoteId: config.gistId ?? config.httpEndpoint,
+    };
+  };
+
   let syncQueue: Promise<unknown> = Promise.resolve();
+  let activeSyncPromise: Promise<SyncResult> | null = null;
+
+  const hasUnsyncedLocalChanges = async (config: SyncConfig): Promise<boolean> => {
+    if (hasPendingSyncFlag() || storage.getDirtyBufferCount() > 0) {
+      return true;
+    }
+    const baseHashes = config.lastSyncedHashes ?? {};
+    const localPages = await storage.getPages(undefined, true);
+    const baseKeys = Object.keys(baseHashes);
+    if (localPages.length !== baseKeys.length) {
+      return true;
+    }
+    for (const page of localPages) {
+      if (baseHashes[page.id] !== effectiveHash(page)) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const runSyncNow = async (
     _reason: 'manual' | 'auto' | 'online' = 'manual',
@@ -451,7 +543,42 @@ export function createSyncService(
     onStateChange?.('syncing', 'Bulutla eşitleniyor...');
 
     try {
-      const { vault: remoteVault, etag: remoteEtag } = await provider.pull();
+      const hasLocalChanges = await hasUnsyncedLocalChanges(config);
+      const pullOptions =
+        !hasLocalChanges && config.lastEtag ? { ifNoneMatch: config.lastEtag } : undefined;
+      const pullRes = await provider.pull(pullOptions);
+
+      if (pullRes.notModified) {
+        const syncedAt = Date.now();
+        await storage.saveSyncConfig({
+          ...config,
+          lastSyncedAt: syncedAt,
+          lastEtag: pullRes.etag ?? config.lastEtag,
+        });
+        setPendingSyncFlag(false);
+        onStateChange?.('synced', 'Bulutla güncel');
+        return {
+          pushed: 0,
+          pulled: 0,
+          conflicts: [],
+          syncedAt,
+          remoteId: config.gistId ?? config.httpEndpoint,
+        };
+      }
+
+      const { vault: remoteVault, etag: remoteEtag } = pullRes;
+
+      // Auto-replace local workspace when cloud vaultEpoch has been bumped (e.g., clean rebuild/purge)
+      if (remoteVault && (remoteVault.vaultEpoch ?? 0) > (config.vaultEpoch ?? 0)) {
+        return await applyCloudReplacement(
+          remoteVault,
+          config,
+          provider,
+          remoteEtag,
+          'Buluttan güncel kasa indirildi',
+        );
+      }
+
       let pushed = 0;
       let pulled = 0;
       let conflicts: SyncConflict[] = [];
@@ -472,12 +599,13 @@ export function createSyncService(
       const nextRevision =
         Math.max(config.lastSyncedRevision ?? 0, remoteVault?.vaultRevision ?? 0) +
         (needsPush ? 1 : 0);
+      const nextEpoch = Math.max(config.vaultEpoch ?? 0, remoteVault?.vaultEpoch ?? 0);
 
       let finalRemoteId = config.gistId ?? config.httpEndpoint;
       let finalEtag = remoteEtag ?? config.lastEtag;
 
       if (needsPush) {
-        const vaultToPush = await buildLocalVault(nextRevision);
+        const vaultToPush = await buildLocalVault(nextRevision, nextEpoch);
         const pushRes = await provider.push(vaultToPush, remoteEtag);
         finalRemoteId = pushRes.remoteId;
         finalEtag = pushRes.etag ?? finalEtag;
@@ -499,6 +627,7 @@ export function createSyncService(
             : config.gistId,
         lastSyncedAt: syncedAt,
         lastSyncedRevision: nextRevision,
+        vaultEpoch: nextEpoch,
         lastSyncedHashes: nextHashes,
         lastEtag: finalEtag,
       };
@@ -522,7 +651,15 @@ export function createSyncService(
   };
 
   const syncNow = (reason: 'manual' | 'auto' | 'online' = 'manual'): Promise<SyncResult> => {
-    const next = syncQueue.then(() => runSyncNow(reason));
+    if (activeSyncPromise) {
+      return activeSyncPromise;
+    }
+    const next = syncQueue.then(() => runSyncNow(reason)).finally(() => {
+      if (activeSyncPromise === next) {
+        activeSyncPromise = null;
+      }
+    });
+    activeSyncPromise = next;
     syncQueue = next.catch(() => undefined);
     return next;
   };
@@ -545,65 +682,13 @@ export function createSyncService(
         throw new Error('Bulutta indirilecek bir Defterim kasası bulunamadı.');
       }
 
-      if (typeof storage.clearWorkspaceData === 'function') {
-        await storage.clearWorkspaceData();
-      } else {
-        const existingPages = await storage.getPages(undefined, true);
-        for (const p of existingPages) await storage.deletePage(p.id);
-        const existingSecs = await storage.getSections(undefined, true);
-        for (const s of existingSecs) await storage.deleteSection(s.id);
-        const existingNbs = await storage.getNotebooks(true);
-        for (const n of existingNbs) await storage.deleteNotebook(n.id);
-      }
-
-      const activeNotebooks = remoteVault.notebooks.filter((n) => !n.deletedAt);
-      const activeSections = remoteVault.sections.filter((s) => !s.deletedAt);
-      const activePages = remoteVault.pages.filter((p) => !p.deletedAt);
-
-      for (const nb of activeNotebooks) {
-        await storage.saveNotebook(nb);
-      }
-      for (const sec of activeSections) {
-        await storage.saveSection(sec);
-      }
-
-      const nextHashes: Record<string, string> = {};
-      for (const page of activePages) {
-        const saved = await storage.savePage({
-          ...page,
-          contentHash: computeContentHash(page.content),
-        });
-        nextHashes[saved.id] = effectiveHash(saved);
-      }
-
-      if (remoteVault.theme) {
-        await storage.saveThemeSettings(remoteVault.theme);
-      }
-
-      const syncedAt = Date.now();
-      const updatedConfig: SyncConfig = {
-        ...config,
-        gistId:
-          provider instanceof GitHubGistProvider
-            ? provider.getGistId() ?? config.gistId
-            : config.gistId,
-        lastSyncedAt: syncedAt,
-        lastSyncedRevision: remoteVault.vaultRevision ?? config.lastSyncedRevision ?? 0,
-        lastSyncedHashes: nextHashes,
-        lastEtag: remoteEtag ?? config.lastEtag,
-      };
-
-      await storage.saveSyncConfig(updatedConfig);
-      setPendingSyncFlag(false);
-      onStateChange?.('synced', 'Buluttan sıfırlandı ve eşitlendi');
-
-      return {
-        pushed: 0,
-        pulled: activePages.length,
-        conflicts: [],
-        syncedAt,
-        remoteId: config.gistId ?? config.httpEndpoint,
-      };
+      return await applyCloudReplacement(
+        remoteVault,
+        config,
+        provider,
+        remoteEtag,
+        'Buluttan sıfırlandı ve eşitlendi',
+      );
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'Buluttan sıfırlama hatası';
       onStateChange?.('error', detail);
@@ -621,7 +706,10 @@ export function createSyncService(
     await storage.init();
     await storage.flush();
     const config = await storage.getSyncConfig();
-    const vault = await buildLocalVault((config.lastSyncedRevision ?? 0) + 1);
+    const vault = await buildLocalVault(
+      (config.lastSyncedRevision ?? 0) + 1,
+      config.vaultEpoch ?? 0,
+    );
     return JSON.stringify(vault, null, 2);
   };
 

@@ -54,6 +54,9 @@ export const App: React.FC = () => {
   const saveManagerRef = useRef<SaveManager | null>(null);
   const syncServiceRef = useRef<SyncService | null>(null);
   const installPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
+  const cloudSyncDebounceRef = useRef<number | null>(null);
+  const syncConfigRef = useRef<SyncConfig>(DEFAULT_SYNC_CONFIG);
+  const activePageIdRef = useRef<string | null>(null);
 
   const [isReady, setIsReady] = useState(false);
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
@@ -65,6 +68,23 @@ export const App: React.FC = () => {
   const [activeNotebookId, setActiveNotebookId] = useState<string | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   const [activePageId, setActivePageId] = useState<string | null>(null);
+
+  useEffect(() => {
+    syncConfigRef.current = syncConfig;
+  }, [syncConfig]);
+
+  useEffect(() => {
+    activePageIdRef.current = activePageId;
+  }, [activePageId]);
+
+  useEffect(() => {
+    return () => {
+      if (cloudSyncDebounceRef.current !== null) {
+        window.clearTimeout(cloudSyncDebounceRef.current);
+        cloudSyncDebounceRef.current = null;
+      }
+    };
+  }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<CanvasViewMode>('live');
 
@@ -263,6 +283,52 @@ export const App: React.FC = () => {
     [activePageId, refreshFromStorage, syncConfig]
   );
 
+  const scheduleDebouncedCloudSync = useCallback(() => {
+    try {
+      window.localStorage.setItem(PENDING_SYNC_STORAGE_KEY, '1');
+    } catch {
+      // Ignore storage errors
+    }
+    setPendingSyncCount((prev) => (prev > 0 ? prev : 1));
+
+    const cfg = syncConfigRef.current;
+    if (cfg.provider === 'none') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    if (cloudSyncDebounceRef.current !== null) {
+      window.clearTimeout(cloudSyncDebounceRef.current);
+    }
+
+    cloudSyncDebounceRef.current = window.setTimeout(() => {
+      cloudSyncDebounceRef.current = null;
+      const syncService = syncServiceRef.current;
+      if (!syncService || syncConfigRef.current.provider === 'none') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      void (saveManagerRef.current?.flush() ?? Promise.resolve())
+        .then(() => syncService.syncNow('auto'))
+        .then(async (res) => {
+          if (res.conflicts.length > 0) {
+            setConflicts((prev) => {
+              const existingIds = new Set(prev.map((c) => c.conflictCopyId));
+              const fresh = res.conflicts.filter((c) => !existingIds.has(c.conflictCopyId));
+              return [...prev, ...fresh];
+            });
+          }
+          if (res.pulled > 0 || res.conflicts.length > 0) {
+            await refreshFromStorage(activePageIdRef.current);
+          } else if (storageRef.current) {
+            const refreshedCfg = await storageRef.current.getSyncConfig();
+            setSyncConfig(refreshedCfg);
+          }
+          setPendingSyncCount(0);
+        })
+        .catch(() => {
+          // Error state is surfaced via syncService onStateChange
+        });
+    }, 4000);
+  }, [refreshFromStorage]);
+
   useEffect(() => {
     const onOnline = () => {
       setIsOnline(true);
@@ -430,6 +496,7 @@ export const App: React.FC = () => {
     setActiveNotebookId(savedNb.id);
     setActiveSectionId(savedSec.id);
     setActivePageId(null);
+    scheduleDebouncedCloudSync();
   };
 
   const handleRenameNotebook = async (notebookId: string, newTitle: string) => {
@@ -442,6 +509,7 @@ export const App: React.FC = () => {
       updatedAt: Date.now(),
     });
     setNotebooks((prev) => prev.map((n) => (n.id === notebookId ? saved : n)));
+    scheduleDebouncedCloudSync();
   };
 
   const handleDeleteNotebook = async (notebookId: string) => {
@@ -450,6 +518,7 @@ export const App: React.FC = () => {
     await saveManagerRef.current?.flush();
     await storage.deleteNotebook(notebookId);
     await refreshFromStorage(activePageId === null ? null : activePageId);
+    scheduleDebouncedCloudSync();
   };
 
   const handleSelectSection = (sectionId: string) => {
@@ -481,6 +550,7 @@ export const App: React.FC = () => {
     setSections((prev) => [...prev, saved]);
     setActiveSectionId(saved.id);
     setActivePageId(null);
+    scheduleDebouncedCloudSync();
   };
 
   const handleRenameSection = async (sectionId: string, newTitle: string, newColor?: string) => {
@@ -494,6 +564,7 @@ export const App: React.FC = () => {
       updatedAt: Date.now(),
     });
     setSections((prev) => prev.map((s) => (s.id === sectionId ? saved : s)));
+    scheduleDebouncedCloudSync();
   };
 
   const handleDeleteSection = async (sectionId: string) => {
@@ -502,6 +573,7 @@ export const App: React.FC = () => {
     await saveManagerRef.current?.flush();
     await storage.deleteSection(sectionId);
     await refreshFromStorage(activePageId);
+    scheduleDebouncedCloudSync();
   };
 
   const handleSelectPage = (pageId: string) => {
@@ -554,6 +626,7 @@ export const App: React.FC = () => {
     if (window.innerWidth <= 900) {
       setIsMobileDrawerOpen(false);
     }
+    scheduleDebouncedCloudSync();
   };
 
   const handleDeletePage = async (pageId: string) => {
@@ -568,6 +641,7 @@ export const App: React.FC = () => {
         remaining.find((p) => p.sectionId === activeSectionId) ?? remaining[0] ?? null;
       setActivePageId(fallback?.id ?? null);
     }
+    scheduleDebouncedCloudSync();
   };
 
   const handleTogglePinPage = async (pageId: string) => {
@@ -580,39 +654,48 @@ export const App: React.FC = () => {
       updatedAt: Date.now(),
     });
     setPages((prev) => prev.map((p) => (p.id === pageId ? saved : p)));
+    scheduleDebouncedCloudSync();
   };
 
-  const handleContentChange = useCallback((pageId: string, content: string) => {
-    const now = Date.now();
-    const contentHash = computeContentHash(content);
-    setPages((prev) => {
-      const existing = prev.find((p) => p.id === pageId);
-      if (!existing || existing.content === content) return prev;
-      const updated: Page = {
-        ...existing,
-        content,
-        contentHash,
-        updatedAt: now,
-      };
-      saveManagerRef.current?.schedulePageSave(updated);
-      return prev.map((p) => (p.id === pageId ? updated : p));
-    });
-  }, []);
+  const handleContentChange = useCallback(
+    (pageId: string, content: string) => {
+      const now = Date.now();
+      const contentHash = computeContentHash(content);
+      setPages((prev) => {
+        const existing = prev.find((p) => p.id === pageId);
+        if (!existing || existing.content === content) return prev;
+        const updated: Page = {
+          ...existing,
+          content,
+          contentHash,
+          updatedAt: now,
+        };
+        saveManagerRef.current?.schedulePageSave(updated);
+        return prev.map((p) => (p.id === pageId ? updated : p));
+      });
+      scheduleDebouncedCloudSync();
+    },
+    [scheduleDebouncedCloudSync]
+  );
 
-  const handleTitleChange = useCallback((pageId: string, title: string) => {
-    const now = Date.now();
-    setPages((prev) => {
-      const existing = prev.find((p) => p.id === pageId);
-      if (!existing || existing.title === title) return prev;
-      const updated: Page = {
-        ...existing,
-        title,
-        updatedAt: now,
-      };
-      saveManagerRef.current?.schedulePageSave(updated);
-      return prev.map((p) => (p.id === pageId ? updated : p));
-    });
-  }, []);
+  const handleTitleChange = useCallback(
+    (pageId: string, title: string) => {
+      const now = Date.now();
+      setPages((prev) => {
+        const existing = prev.find((p) => p.id === pageId);
+        if (!existing || existing.title === title) return prev;
+        const updated: Page = {
+          ...existing,
+          title,
+          updatedAt: now,
+        };
+        saveManagerRef.current?.schedulePageSave(updated);
+        return prev.map((p) => (p.id === pageId ? updated : p));
+      });
+      scheduleDebouncedCloudSync();
+    },
+    [scheduleDebouncedCloudSync]
+  );
 
   const handlePageBackgroundChange = useCallback(
     (pageId: string, hexColor: string | undefined) => {
@@ -628,8 +711,9 @@ export const App: React.FC = () => {
         saveManagerRef.current?.schedulePageSave(updated);
         return prev.map((p) => (p.id === pageId ? updated : p));
       });
+      scheduleDebouncedCloudSync();
     },
-    []
+    [scheduleDebouncedCloudSync]
   );
 
   const handleUpdateTheme = useCallback(async (patch: Partial<ThemeSettings>) => {

@@ -1,5 +1,8 @@
 import type { CloudSyncProvider, SyncVault } from '../types/models';
+import { fetchWithTimeout } from './compression';
 import { sanitizeVaultForSync } from './githubGistProvider';
+
+const HTTP_TIMEOUT_MS = 20_000;
 
 export interface HttpSyncProviderOptions {
   endpoint: string;
@@ -39,10 +42,15 @@ export class HttpSyncProvider implements CloudSyncProvider {
     }
 
     try {
-      const res = await this.fetchFn(this.endpoint, {
-        method: 'GET',
-        headers: this.buildHeaders(),
-      });
+      const res = await fetchWithTimeout(
+        this.fetchFn,
+        this.endpoint,
+        {
+          method: 'GET',
+          headers: this.buildHeaders(),
+        },
+        HTTP_TIMEOUT_MS,
+      );
 
       if (res.status === 401 || res.status === 403) {
         return {
@@ -71,15 +79,37 @@ export class HttpSyncProvider implements CloudSyncProvider {
     }
   }
 
-  async pull(): Promise<{ vault: SyncVault | null; etag?: string }> {
+  async pull(options?: { ifNoneMatch?: string }): Promise<{
+    vault: SyncVault | null;
+    etag?: string;
+    notModified?: boolean;
+  }> {
     if (!this.endpoint) {
       throw new Error('HTTP eşitleme uç noktası tanımlı değil.');
     }
 
-    const res = await this.fetchFn(this.endpoint, {
-      method: 'GET',
-      headers: this.buildHeaders(),
-    });
+    const extraHeaders: Record<string, string> = {};
+    if (options?.ifNoneMatch) {
+      extraHeaders['If-None-Match'] = options.ifNoneMatch;
+    }
+
+    const res = await fetchWithTimeout(
+      this.fetchFn,
+      this.endpoint,
+      {
+        method: 'GET',
+        headers: this.buildHeaders(extraHeaders),
+      },
+      HTTP_TIMEOUT_MS,
+    );
+
+    if (res.status === 304) {
+      return {
+        vault: null,
+        etag: options?.ifNoneMatch,
+        notModified: true,
+      };
+    }
 
     if (res.status === 404 || res.status === 204) {
       return { vault: null };
@@ -111,7 +141,11 @@ export class HttpSyncProvider implements CloudSyncProvider {
     };
   }
 
-  async push(vault: SyncVault, etag?: string): Promise<{ remoteId: string; etag?: string }> {
+  async push(
+    vault: SyncVault,
+    etag?: string,
+    _options?: { forceFull?: boolean },
+  ): Promise<{ remoteId: string; etag?: string }> {
     if (!this.endpoint) {
       throw new Error('HTTP eşitleme uç noktası tanımlı değil.');
     }
@@ -124,11 +158,16 @@ export class HttpSyncProvider implements CloudSyncProvider {
       extraHeaders['If-Match'] = etag;
     }
 
-    const res = await this.fetchFn(this.endpoint, {
-      method: 'PUT',
-      headers: this.buildHeaders(extraHeaders),
-      body: JSON.stringify(sanitized),
-    });
+    const res = await fetchWithTimeout(
+      this.fetchFn,
+      this.endpoint,
+      {
+        method: 'PUT',
+        headers: this.buildHeaders(extraHeaders),
+        body: JSON.stringify(sanitized),
+      },
+      HTTP_TIMEOUT_MS,
+    );
 
     if (res.status === 412 || res.status === 409) {
       throw new Error('Uzak sunucuda daha yeni bir değişiklik var (ETag uyuşmazlığı).');
