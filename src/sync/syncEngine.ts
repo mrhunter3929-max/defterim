@@ -378,13 +378,19 @@ export function createSyncService(
         continue;
       }
 
-      // Remote-only change: fast-forward local cleanly
+      // Remote-only change: fast-forward local cleanly when remote is not older than local
       if (baseHash !== undefined && localHash === baseHash && remoteHash !== baseHash) {
-        await storage.savePage({
-          ...remote,
-          contentHash: computeContentHash(remote.content),
-        });
-        pulled += 1;
+        if (remote.updatedAt >= local.updatedAt) {
+          await storage.savePage({
+            ...remote,
+            contentHash: computeContentHash(remote.content),
+          });
+          pulled += 1;
+        } else {
+          // Local has a newer timestamp than remote despite matching baseHash (e.g., previously missed push)
+          pushed += 1;
+          needsPush = true;
+        }
         continue;
       }
 
@@ -514,9 +520,10 @@ export function createSyncService(
 
   let syncQueue: Promise<unknown> = Promise.resolve();
   let activeSyncPromise: Promise<SyncResult> | null = null;
+  let rerunNeeded = false;
 
-  const hasUnsyncedLocalChanges = async (config: SyncConfig): Promise<boolean> => {
-    if (hasPendingSyncFlag() || storage.getDirtyBufferCount() > 0) {
+  const hasLocalPageHashMismatch = async (config: SyncConfig): Promise<boolean> => {
+    if (storage.getDirtyBufferCount() > 0) {
       return true;
     }
     const baseHashes = config.lastSyncedHashes ?? {};
@@ -533,8 +540,15 @@ export function createSyncService(
     return false;
   };
 
+  const hasUnsyncedLocalChanges = async (config: SyncConfig): Promise<boolean> => {
+    if (hasPendingSyncFlag()) {
+      return true;
+    }
+    return hasLocalPageHashMismatch(config);
+  };
+
   const runSyncNow = async (
-    _reason: 'manual' | 'auto' | 'online' = 'manual',
+    reason: 'manual' | 'auto' | 'online' = 'manual',
   ): Promise<SyncResult> => {
     await storage.init();
     await storage.flush();
@@ -551,8 +565,10 @@ export function createSyncService(
 
     try {
       const hasLocalChanges = await hasUnsyncedLocalChanges(config);
+      const useIfNoneMatch =
+        reason !== 'manual' && !hasLocalChanges && Boolean(config.lastEtag);
       const pullRes = await provider.pull({
-        ...(!hasLocalChanges && config.lastEtag ? { ifNoneMatch: config.lastEtag } : {}),
+        ...(useIfNoneMatch ? { ifNoneMatch: config.lastEtag } : {}),
         onProgress,
       });
 
@@ -611,19 +627,22 @@ export function createSyncService(
 
       let finalRemoteId = config.gistId ?? config.httpEndpoint;
       let finalEtag = remoteEtag ?? config.lastEtag;
+      let syncedHashes: Record<string, string> = {};
 
       if (needsPush) {
         const vaultToPush = await buildLocalVault(nextRevision, nextEpoch);
+        // Snapshot exact hashes BEFORE push so edits made while push() is in flight are NEVER marked synced!
+        for (const page of vaultToPush.pages) {
+          syncedHashes[page.id] = effectiveHash(page);
+        }
         const pushRes = await provider.push(vaultToPush, remoteEtag, { onProgress });
         finalRemoteId = pushRes.remoteId;
         finalEtag = pushRes.etag ?? finalEtag;
-      }
-
-      // Refresh synced baseHashes from final committed local pages
-      const finalPages = await storage.getPages(undefined, true);
-      const nextHashes: Record<string, string> = {};
-      for (const page of finalPages) {
-        nextHashes[page.id] = effectiveHash(page);
+      } else {
+        const postMergePages = await storage.getPages(undefined, true);
+        for (const page of postMergePages) {
+          syncedHashes[page.id] = effectiveHash(page);
+        }
       }
 
       const syncedAt = Date.now();
@@ -636,13 +655,23 @@ export function createSyncService(
         lastSyncedAt: syncedAt,
         lastSyncedRevision: nextRevision,
         vaultEpoch: nextEpoch,
-        lastSyncedHashes: nextHashes,
+        lastSyncedHashes: syncedHashes,
         lastEtag: finalEtag,
       };
 
       await storage.saveSyncConfig(updatedConfig);
-      setPendingSyncFlag(false);
-      onStateChange?.('synced', 'Bulutla eşitlendi');
+
+      // Re-check if the user edited anything while push()/merge was in flight
+      // (check real page hashes + dirty buffer, NOT the pending flag we're about to clear)
+      const stillDirty = await hasLocalPageHashMismatch(updatedConfig);
+      if (stillDirty) {
+        setPendingSyncFlag(true);
+        rerunNeeded = true;
+        onStateChange?.('saving', 'Yeni değişiklikler eşitleniyor...');
+      } else {
+        setPendingSyncFlag(false);
+        onStateChange?.('synced', 'Bulutla eşitlendi');
+      }
 
       return {
         pushed,
@@ -660,23 +689,49 @@ export function createSyncService(
 
   const syncNow = (reason: 'manual' | 'auto' | 'online' = 'manual'): Promise<SyncResult> => {
     if (activeSyncPromise) {
+      rerunNeeded = true;
       return activeSyncPromise;
     }
-    const next = syncQueue
-      .then(() =>
-        withTimeout(runSyncNow(reason), SYNC_WATCHDOG_TIMEOUT_MS, SYNC_WATCHDOG_MESSAGE).catch(
-          (error) => {
-            const detail = error instanceof Error ? error.message : 'Eşitleme hatası';
-            onStateChange?.('error', detail);
-            throw error;
-          },
-        ),
-      )
-      .finally(() => {
-        if (activeSyncPromise === next) {
-          activeSyncPromise = null;
-        }
+    const executeWithFollowUp = async (): Promise<SyncResult> => {
+      rerunNeeded = false;
+      let result = await withTimeout(
+        runSyncNow(reason),
+        SYNC_WATCHDOG_TIMEOUT_MS,
+        SYNC_WATCHDOG_MESSAGE,
+      ).catch((error) => {
+        const detail = error instanceof Error ? error.message : 'Eşitleme hatası';
+        onStateChange?.('error', detail);
+        throw error;
       });
+
+      // Run at most one immediate follow-up pass if edits/requests arrived while pushing
+      if (rerunNeeded) {
+        rerunNeeded = false;
+        const followUp = await withTimeout(
+          runSyncNow('auto'),
+          SYNC_WATCHDOG_TIMEOUT_MS,
+          SYNC_WATCHDOG_MESSAGE,
+        ).catch((error) => {
+          const detail = error instanceof Error ? error.message : 'Eşitleme hatası';
+          onStateChange?.('error', detail);
+          throw error;
+        });
+        result = {
+          pushed: result.pushed + followUp.pushed,
+          pulled: result.pulled + followUp.pulled,
+          conflicts: [...result.conflicts, ...followUp.conflicts],
+          syncedAt: followUp.syncedAt,
+          remoteId: followUp.remoteId,
+        };
+      }
+      return result;
+    };
+
+    const next = syncQueue.then(executeWithFollowUp).finally(() => {
+      if (activeSyncPromise === next) {
+        activeSyncPromise = null;
+      }
+    });
     activeSyncPromise = next;
     syncQueue = next.catch(() => undefined);
     return next;

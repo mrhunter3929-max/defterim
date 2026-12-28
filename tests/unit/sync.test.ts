@@ -642,7 +642,7 @@ describe('Cloud Sync Providers & 3-Way Sync Engine (Milestone 1)', () => {
     const syncService = createSyncService(storage, {
       fetchFn: fetchMock as unknown as typeof fetch,
     });
-    const res = await syncService.syncNow('manual');
+    const res = await syncService.syncNow('auto');
     expect(res.pushed).toBe(0);
     expect(res.pulled).toBe(0);
     expect(res.conflicts).toHaveLength(0);
@@ -893,5 +893,181 @@ describe('Cloud Sync Providers & 3-Way Sync Engine (Milestone 1)', () => {
     expect(pulled.vault?.vaultRevision).toBe(18);
     expect(pulled.vault?.pages[0].id).toBe(page.id);
     expect(pulled.vault?.pages[0].content).toBe(page.content);
+  });
+
+  it('never marks edits made during an in-flight push as synced and pushes them on follow-up', async () => {
+    const storage = createDefterimStorage();
+    await storage.init();
+    const { notebook, section, page } = makeBaseData(1000);
+    await storage.saveNotebook(notebook);
+    await storage.saveSection(section);
+    const saved = await storage.savePage({ ...page, content: 'İlk sürüm' });
+
+    await storage.saveSyncConfig({
+      provider: 'http-sync',
+      httpEndpoint: 'https://sync.example.test/vault',
+      httpAuthToken: 'tok',
+      autoSyncIntervalMs: 0,
+      lastSyncedRevision: 1,
+      vaultEpoch: 2,
+      lastSyncedHashes: { [page.id]: computeContentHash('Eski bulut') },
+    });
+
+    let remoteVault: SyncVault = {
+      schemaVersion: 1,
+      deviceId: 'cloud',
+      exportedAt: 1000,
+      vaultRevision: 1,
+      vaultEpoch: 2,
+      notebooks: [notebook],
+      sections: [section],
+      pages: [{ ...saved, content: 'Eski bulut', contentHash: computeContentHash('Eski bulut') }],
+      theme: {
+        appBackgroundColor: '#FAF7F0',
+        sidebarAccentColor: '#7719AA',
+        fontSizePx: 16,
+        lineWidthMode: 'comfortable',
+        updatedAt: 1000,
+        revision: 1,
+      },
+    };
+
+    let putCount = 0;
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'GET') {
+        expect(init.cache).toBe('no-store');
+        return new Response(JSON.stringify({ vault: remoteVault, etag: `"e-${putCount}"` }), {
+          status: 200,
+          headers: { ETag: `"e-${putCount}"` },
+        });
+      }
+      if (init?.method === 'PUT') {
+        putCount += 1;
+        const sent = JSON.parse(String(init.body)) as SyncVault;
+        // Simulate user pasting Lesson 10 WHILE the first PUT is in flight!
+        if (putCount === 1) {
+          await storage.savePage({
+            ...saved,
+            content: 'İlk sürüm + Ders 10 eklendi',
+            updatedAt: 5000,
+          });
+        }
+        remoteVault = sent;
+        return new Response(JSON.stringify({ remoteId: 'ok', etag: `"e-${putCount}"` }), {
+          status: 200,
+          headers: { ETag: `"e-${putCount}"` },
+        });
+      }
+      return new Response('Method Not Allowed', { status: 405 });
+    });
+
+    const syncService = createSyncService(storage, {
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+    await syncService.syncNow('manual');
+
+    expect(putCount).toBe(2);
+    expect(remoteVault.pages[0].content).toBe('İlk sürüm + Ders 10 eklendi');
+    const cfgAfter = await storage.getSyncConfig();
+    expect(cfgAfter.lastSyncedHashes[page.id]).toBe(
+      computeContentHash('İlk sürüm + Ders 10 eklendi'),
+    );
+  });
+
+  it('manual sync bypasses If-None-Match (304) and uses cache: no-store to self-heal stale hashes', async () => {
+    const storage = createDefterimStorage();
+    await storage.init();
+    const { notebook, section, page } = makeBaseData(1000);
+    await storage.saveNotebook(notebook);
+    await storage.saveSection(section);
+    const localWithLesson10 = await storage.savePage({
+      ...page,
+      content: 'Yerelde Ders 10 var',
+      updatedAt: 5000,
+    });
+
+    // Poisoned lastSyncedHashes wrongly matches localWithLesson10
+    await storage.saveSyncConfig({
+      provider: 'github-gist',
+      githubToken: 'ghp_test',
+      gistId: 'gist-heal',
+      autoSyncIntervalMs: 0,
+      lastSyncedRevision: 28,
+      vaultEpoch: 2,
+      lastEtag: '"poisoned-etag"',
+      lastSyncedHashes: { [page.id]: computeContentHash('Yerelde Ders 10 var') },
+    });
+
+    let remoteContent = 'Bulutta Ders 10 YOK';
+    const remoteFiles: Record<string, { content: string }> = {
+      'defterim-index.json': {
+        content: JSON.stringify({
+          formatVersion: 2,
+          schemaVersion: 1,
+          deviceId: 'cloud',
+          exportedAt: 1000,
+          vaultRevision: 28,
+          vaultEpoch: 2,
+          notebooks: [notebook],
+          sections: [section],
+          theme: {
+            appBackgroundColor: '#FAF7F0',
+            sidebarAccentColor: '#7719AA',
+            fontSizePx: 16,
+            lineWidthMode: 'comfortable',
+            updatedAt: 1000,
+            revision: 1,
+          },
+          pages: [
+            {
+              id: page.id,
+              file: `defterim-page-${page.id}.json`,
+              sig: 'old-sig',
+              contentHash: computeContentHash(remoteContent),
+              updatedAt: 1000,
+            },
+          ],
+        }),
+      },
+      [`defterim-page-${page.id}.json`]: {
+        content: JSON.stringify({
+          ...localWithLesson10,
+          content: remoteContent,
+          contentHash: computeContentHash(remoteContent),
+          updatedAt: 1000,
+        }),
+      },
+    };
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'GET') {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        expect(headers['If-None-Match']).toBeUndefined();
+        expect(init?.cache).toBe('no-store');
+        return new Response(JSON.stringify({ id: 'gist-heal', files: remoteFiles }), {
+          status: 200,
+          headers: { ETag: '"live-etag"' },
+        });
+      }
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as {
+          files: Record<string, { content: string }>;
+        };
+        Object.assign(remoteFiles, body.files);
+        remoteContent = 'Yerelde Ders 10 var';
+        return new Response(JSON.stringify({ id: 'gist-heal', files: remoteFiles }), {
+          status: 200,
+          headers: { ETag: '"healed-etag"' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    });
+
+    const syncService = createSyncService(storage, {
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+    const res = await syncService.syncNow('manual');
+    expect(res.pushed).toBeGreaterThanOrEqual(1);
+    expect(remoteContent).toBe('Yerelde Ders 10 var');
   });
 });

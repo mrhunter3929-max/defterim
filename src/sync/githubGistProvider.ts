@@ -161,7 +161,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
       const { response: rawRes, text } = await fetchTextWithTimeout(
         this.fetchFn,
         file.raw_url,
-        { method: 'GET' },
+        { method: 'GET', cache: 'no-store' },
         PULL_TIMEOUT_MS,
         'Sayfa indirme',
       );
@@ -179,7 +179,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
       const { response: rawRes, text } = await fetchTextWithTimeout(
         this.fetchFn,
         file.raw_url,
-        { method: 'GET' },
+        { method: 'GET', cache: 'no-store' },
         PULL_TIMEOUT_MS,
         'Sayfa indirme',
       );
@@ -220,6 +220,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
         `${GITHUB_API_BASE}/user`,
         {
           method: 'GET',
+          cache: 'no-store',
           headers: this.buildHeaders(),
         },
         TEST_TIMEOUT_MS,
@@ -246,6 +247,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
           `${GITHUB_API_BASE}/gists/${this.gistId}`,
           {
             method: 'GET',
+            cache: 'no-store',
             headers: this.buildHeaders(),
           },
           TEST_TIMEOUT_MS,
@@ -302,6 +304,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
       `${GITHUB_API_BASE}/gists/${this.gistId}`,
       {
         method: 'GET',
+        cache: 'no-store',
         headers: this.buildHeaders(extraHeaders),
       },
       PULL_TIMEOUT_MS,

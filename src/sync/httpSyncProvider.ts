@@ -47,6 +47,7 @@ export class HttpSyncProvider implements CloudSyncProvider {
         this.endpoint,
         {
           method: 'GET',
+          cache: 'no-store',
           headers: this.buildHeaders(),
         },
         HTTP_TIMEOUT_MS,
@@ -104,6 +105,7 @@ export class HttpSyncProvider implements CloudSyncProvider {
       this.endpoint,
       {
         method: 'GET',
+        cache: 'no-store',
         headers: this.buildHeaders(extraHeaders),
       },
       HTTP_TIMEOUT_MS,
