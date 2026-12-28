@@ -743,7 +743,7 @@ describe('Cloud Sync Providers & 3-Way Sync Engine (Milestone 1)', () => {
 
       const pullPromise = provider.pull();
       const assertion = expect(pullPromise).rejects.toThrow(/zaman aşımına/i);
-      await vi.advanceTimersByTimeAsync(21_000);
+      await vi.advanceTimersByTimeAsync(46_000);
       await assertion;
     } finally {
       vi.useRealTimers();

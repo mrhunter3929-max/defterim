@@ -19,9 +19,9 @@ const MANIFEST_FILENAME = 'defterim-manifest.json';
 const INDEX_FILENAME = 'defterim-index.json';
 const PAGE_FILE_PREFIX = 'defterim-page-';
 
-const TEST_TIMEOUT_MS = 15_000;
-const PULL_TIMEOUT_MS = 20_000;
-const PUSH_TIMEOUT_MS = 25_000;
+const TEST_TIMEOUT_MS = 25_000;
+const PULL_TIMEOUT_MS = 45_000;
+const PUSH_TIMEOUT_MS = 60_000;
 
 interface GistFileEntry {
   filename?: string;

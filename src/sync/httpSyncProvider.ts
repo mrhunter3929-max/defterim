@@ -2,7 +2,7 @@ import type { CloudSyncProvider, SyncVault } from '../types/models';
 import { fetchWithTimeout } from './compression';
 import { sanitizeVaultForSync } from './githubGistProvider';
 
-const HTTP_TIMEOUT_MS = 20_000;
+const HTTP_TIMEOUT_MS = 45_000;
 
 export interface HttpSyncProviderOptions {
   endpoint: string;
