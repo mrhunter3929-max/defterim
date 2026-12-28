@@ -1194,6 +1194,7 @@ export const App: React.FC = () => {
         onClose={() => setIsSyncModalOpen(false)}
         syncConfig={syncConfig}
         saveState={saveState}
+        saveDetail={saveDetail}
         onSaveConfig={handleSaveSyncConfig}
         onTestConnection={handleTestSyncConnection}
         onSyncNow={handleSyncNow}

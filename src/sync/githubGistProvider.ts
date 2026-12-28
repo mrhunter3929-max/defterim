@@ -9,7 +9,8 @@ import type {
 import {
   compressToBase64,
   decompressFromBase64,
-  fetchWithTimeout,
+  fetchJsonWithTimeout,
+  fetchTextWithTimeout,
   type SyncPayloadEncoding,
 } from './compression';
 
@@ -23,6 +24,7 @@ const TEST_TIMEOUT_MS = 25_000;
 const PULL_TIMEOUT_MS = 45_000;
 const PUSH_TIMEOUT_MS = 60_000;
 const MAX_PATCH_BATCH_BYTES = 250 * 1024;
+const DECOMPRESS_CONCURRENCY = 3;
 
 interface GistFileEntry {
   filename?: string;
@@ -156,7 +158,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
     if (!file) return null;
 
     if (file.truncated === true && file.raw_url) {
-      const rawRes = await fetchWithTimeout(
+      const { response: rawRes, text } = await fetchTextWithTimeout(
         this.fetchFn,
         file.raw_url,
         { method: 'GET' },
@@ -166,7 +168,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
       if (!rawRes.ok) {
         throw new Error(`Gist ham dosyası indirilemedi (HTTP ${rawRes.status}).`);
       }
-      return await rawRes.text();
+      return text;
     }
 
     if (typeof file.content === 'string') {
@@ -174,7 +176,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
     }
 
     if (file.raw_url) {
-      const rawRes = await fetchWithTimeout(
+      const { response: rawRes, text } = await fetchTextWithTimeout(
         this.fetchFn,
         file.raw_url,
         { method: 'GET' },
@@ -184,7 +186,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
       if (!rawRes.ok) {
         throw new Error(`Gist dosyası indirilemedi (HTTP ${rawRes.status}).`);
       }
-      return await rawRes.text();
+      return text;
     }
 
     return null;
@@ -213,7 +215,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
     }
 
     try {
-      const userRes = await fetchWithTimeout(
+      const { response: userRes, data: userData } = await fetchJsonWithTimeout<{ login?: string }>(
         this.fetchFn,
         `${GITHUB_API_BASE}/user`,
         {
@@ -238,10 +240,8 @@ export class GitHubGistProvider implements CloudSyncProvider {
         };
       }
 
-      const userData = (await userRes.json()) as { login?: string };
-
       if (this.gistId) {
-        const gistRes = await fetchWithTimeout(
+        const { response: gistRes } = await fetchTextWithTimeout(
           this.fetchFn,
           `${GITHUB_API_BASE}/gists/${this.gistId}`,
           {
@@ -259,7 +259,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
         }
       }
 
-      const userLabel = userData.login ? `@${userData.login}` : 'GitHub';
+      const userLabel = userData?.login ? `@${userData.login}` : 'GitHub';
       return {
         ok: true,
         message: this.gistId
@@ -275,7 +275,10 @@ export class GitHubGistProvider implements CloudSyncProvider {
     }
   }
 
-  async pull(options?: { ifNoneMatch?: string }): Promise<{
+  async pull(options?: {
+    ifNoneMatch?: string;
+    onProgress?: (detail: string) => void;
+  }): Promise<{
     vault: SyncVault | null;
     etag?: string;
     notModified?: boolean;
@@ -287,12 +290,14 @@ export class GitHubGistProvider implements CloudSyncProvider {
       return { vault: null };
     }
 
+    options?.onProgress?.('1/3 Buluttan dizin alınıyor...');
+
     const extraHeaders: Record<string, string> = {};
     if (options?.ifNoneMatch) {
       extraHeaders['If-None-Match'] = options.ifNoneMatch;
     }
 
-    const res = await fetchWithTimeout(
+    const { response: res, data } = await fetchJsonWithTimeout<GistApiResponse>(
       this.fetchFn,
       `${GITHUB_API_BASE}/gists/${this.gistId}`,
       {
@@ -322,8 +327,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
     }
 
     const etag = res.headers?.get?.('ETag') ?? undefined;
-    const data = (await res.json()) as GistApiResponse;
-    const files = data.files ?? {};
+    const files = data?.files ?? {};
 
     this.lastKnownRemoteFiles = new Set(Object.keys(files));
     this.lastRemotePageSignatures.clear();
@@ -340,17 +344,28 @@ export class GitHubGistProvider implements CloudSyncProvider {
 
       if (parsedIndex && parsedIndex.formatVersion === 2 && Array.isArray(parsedIndex.pages)) {
         const entries = parsedIndex.pages;
-        const loadedPages = await Promise.all(
-          entries.map(async (entry) => {
-            const pageFile = files[entry.file];
-            const raw = await this.readGistFileContent(pageFile);
-            if (raw === null) {
-              throw new Error(`Sayfa dosyası eksik (${entry.file}).`);
-            }
-            const page = await this.parseV2PageFile(raw);
-            return { entry, page };
-          }),
-        );
+        options?.onProgress?.(`2/3 Sayfalar indiriliyor ve açılıyor (0/${entries.length})...`);
+
+        // Process in bounded batches to prevent low-memory Android WebView DecompressionStream stalls
+        const loadedPages: Array<{ entry: V2PageIndexEntry; page: Page }> = [];
+        for (let i = 0; i < entries.length; i += DECOMPRESS_CONCURRENCY) {
+          const slice = entries.slice(i, i + DECOMPRESS_CONCURRENCY);
+          const batchResults = await Promise.all(
+            slice.map(async (entry) => {
+              const pageFile = files[entry.file];
+              const raw = await this.readGistFileContent(pageFile);
+              if (raw === null) {
+                throw new Error(`Sayfa dosyası eksik (${entry.file}).`);
+              }
+              const page = await this.parseV2PageFile(raw);
+              return { entry, page };
+            }),
+          );
+          loadedPages.push(...batchResults);
+          options?.onProgress?.(
+            `2/3 Sayfalar indiriliyor ve açılıyor (${loadedPages.length}/${entries.length})...`,
+          );
+        }
 
         const pages: Page[] = [];
         for (const { entry, page } of loadedPages) {
@@ -372,12 +387,13 @@ export class GitHubGistProvider implements CloudSyncProvider {
 
         return {
           vault,
-          etag: etag ?? data.updated_at,
+          etag: etag ?? data?.updated_at,
         };
       }
     }
 
     // Legacy v1 fallback (single file or chunked manifest + parts)
+    options?.onProgress?.('2/3 Eski kasa indiriliyor...');
     const manifestRaw = await this.readGistFileContent(files[MANIFEST_FILENAME]);
     const singleRaw = await this.readGistFileContent(files[VAULT_FILENAME]);
 
@@ -408,7 +424,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
     ) {
       return {
         vault: sanitizeVaultForSync(parsedSingle),
-        etag: etag ?? data.updated_at,
+        etag: etag ?? data?.updated_at,
       };
     }
 
@@ -429,27 +445,30 @@ export class GitHubGistProvider implements CloudSyncProvider {
       const assembled = JSON.parse(fullJson) as SyncVault;
       return {
         vault: sanitizeVaultForSync(assembled),
-        etag: etag ?? data.updated_at,
+        etag: etag ?? data?.updated_at,
       };
     }
 
     if (parsedSingle && !parsedSingle.chunked && Array.isArray(parsedSingle.pages)) {
       return {
         vault: sanitizeVaultForSync(parsedSingle),
-        etag: etag ?? data.updated_at,
+        etag: etag ?? data?.updated_at,
       };
     }
 
     return {
       vault: null,
-      etag: etag ?? data.updated_at,
+      etag: etag ?? data?.updated_at,
     };
   }
 
   async push(
     vault: SyncVault,
     _etag?: string,
-    options?: { forceFull?: boolean },
+    options?: {
+      forceFull?: boolean;
+      onProgress?: (detail: string) => void;
+    },
   ): Promise<{ remoteId: string; etag?: string }> {
     if (!this.token) {
       throw new Error('GitHub belirteci tanımlı değil.');
@@ -490,17 +509,25 @@ export class GitHubGistProvider implements CloudSyncProvider {
       }
     }
 
-    const compressedEntries = await Promise.all(
-      pagesToUpload.map(async ({ page, fileName }) => {
-        const compressed = await compressToBase64(JSON.stringify(page));
-        const envelope: V2CompressedPageFile = {
-          v: 2,
-          e: compressed.encoding,
-          d: compressed.data,
-        };
-        return { fileName, content: JSON.stringify(envelope) };
-      }),
-    );
+    const compressedEntries: Array<{ fileName: string; content: string }> = [];
+    if (pagesToUpload.length > 0) {
+      options?.onProgress?.(`Değişiklikler sıkıştırılıyor (${pagesToUpload.length} sayfa)...`);
+    }
+    for (let i = 0; i < pagesToUpload.length; i += DECOMPRESS_CONCURRENCY) {
+      const slice = pagesToUpload.slice(i, i + DECOMPRESS_CONCURRENCY);
+      const batch = await Promise.all(
+        slice.map(async ({ page, fileName }) => {
+          const compressed = await compressToBase64(JSON.stringify(page));
+          const envelope: V2CompressedPageFile = {
+            v: 2,
+            e: compressed.encoding,
+            d: compressed.data,
+          };
+          return { fileName, content: JSON.stringify(envelope) };
+        }),
+      );
+      compressedEntries.push(...batch);
+    }
 
     const indexPayload: V2VaultIndex = {
       formatVersion: 2,
@@ -532,7 +559,9 @@ export class GitHubGistProvider implements CloudSyncProvider {
     const sendGistRequest = async (
       requestFiles: Record<string, { content: string } | null>,
       forceCreate: boolean,
+      progressLabel: string,
     ): Promise<GistApiResponse & { __etag?: string }> => {
+      options?.onProgress?.(progressLabel);
       const targetUrl = forceCreate
         ? `${GITHUB_API_BASE}/gists`
         : `${GITHUB_API_BASE}/gists/${this.gistId}`;
@@ -549,7 +578,7 @@ export class GitHubGistProvider implements CloudSyncProvider {
       const fileCount = Object.keys(requestFiles).length;
       const stepLabel = `Buluta yükleme (${fileCount} dosya, ${Math.max(1, Math.round(payloadBytes / 1024))} KB)`;
 
-      const res = await fetchWithTimeout(
+      const { response: res, data } = await fetchJsonWithTimeout<GistApiResponse>(
         this.fetchFn,
         targetUrl,
         {
@@ -563,11 +592,10 @@ export class GitHubGistProvider implements CloudSyncProvider {
         stepLabel,
       );
 
-      if (!res.ok) {
+      if (!res.ok || !data) {
         throw new Error(`GitHub Gist yükleme hatası (HTTP ${res.status}).`);
       }
 
-      const data = (await res.json()) as GistApiResponse;
       if (forceCreate || !this.gistId) {
         this.gistId = data.id;
       }
@@ -591,7 +619,11 @@ export class GitHubGistProvider implements CloudSyncProvider {
       }
       singleFiles[INDEX_FILENAME] = indexEntry;
       Object.assign(singleFiles, deletions);
-      lastResponse = await sendGistRequest(singleFiles, !isUpdate);
+      lastResponse = await sendGistRequest(
+        singleFiles,
+        !isUpdate,
+        'Buluta yükleniyor (paket 1/1)...',
+      );
     } else {
       // Split large multi-page pushes into <= 250 KB sequential batches so GitHub Gist stays responsive
       const batches: Array<Record<string, { content: string }>> = [];
@@ -615,9 +647,14 @@ export class GitHubGistProvider implements CloudSyncProvider {
         batches.push(currentBatch);
       }
 
+      const totalPackets = batches.length + 1;
       for (let i = 0; i < batches.length; i += 1) {
         const createHere = !isUpdate && i === 0;
-        await sendGistRequest(batches[i], createHere);
+        await sendGistRequest(
+          batches[i],
+          createHere,
+          `Buluta yükleniyor (paket ${i + 1}/${totalPackets})...`,
+        );
       }
 
       // Commit defterim-index.json + deletions atomically as the final PATCH
@@ -625,7 +662,11 @@ export class GitHubGistProvider implements CloudSyncProvider {
         [INDEX_FILENAME]: indexEntry,
         ...deletions,
       };
-      lastResponse = await sendGistRequest(finalFiles, false);
+      lastResponse = await sendGistRequest(
+        finalFiles,
+        false,
+        `Buluta yükleniyor (paket ${totalPackets}/${totalPackets})...`,
+      );
     }
 
     this.lastKnownRemoteFiles = new Set([INDEX_FILENAME, ...activePageFiles]);

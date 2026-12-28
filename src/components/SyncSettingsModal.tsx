@@ -22,6 +22,7 @@ export interface SyncSettingsModalProps {
   onClose: () => void;
   syncConfig: SyncConfig;
   saveState: SaveState;
+  saveDetail?: string;
   onSaveConfig: (nextConfig: SyncConfig) => Promise<void>;
   onTestConnection: (config: SyncConfig) => Promise<{ ok: boolean; message: string }>;
   onSyncNow: (overrideConfig?: SyncConfig) => Promise<SyncResult | null>;
@@ -35,6 +36,7 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({
   onClose,
   syncConfig,
   saveState,
+  saveDetail,
   onSaveConfig,
   onTestConnection,
   onSyncNow,
@@ -544,6 +546,28 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({
               <option value={0}>Yalnızca elle</option>
             </select>
           </label>
+        )}
+
+        {/* Canlı İlerleme Çubuğu */}
+        {(busyAction === 'sync' || saveState === 'syncing') && (
+          <div
+            data-testid="sync-modal-progress"
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '10px 12px',
+              borderRadius: 'var(--radius-sm)',
+              backgroundColor: 'rgba(29, 78, 216, 0.10)',
+              color: 'var(--status-info)',
+              fontSize: '12.5px',
+              fontWeight: 600,
+            }}
+          >
+            <Loader2 size={15} className="defterim-spin" />
+            <span>{saveDetail || 'Bulutla eşitleniyor...'}</span>
+          </div>
         )}
 
         {/* Geri Bildirim Kutusu */}

@@ -43,7 +43,8 @@ export interface StatusAndSyncBarProps {
 
 function getSaveStatusPresentation(
   saveState: SaveState,
-  isOnline: boolean
+  isOnline: boolean,
+  saveDetail?: string,
 ): {
   label: string;
   color: string;
@@ -67,7 +68,7 @@ function getSaveStatusPresentation(
       };
     case 'syncing':
       return {
-        label: 'Bulutla eşitleniyor...',
+        label: saveDetail?.trim() || 'Bulutla eşitleniyor...',
         color: 'var(--status-info)',
         bgColor: 'rgba(29, 78, 216, 0.10)',
         icon: <RefreshCw size={14} className="defterim-spin" />,
@@ -129,7 +130,7 @@ export const StatusAndSyncBar: React.FC<StatusAndSyncBarProps> = ({
   onDismissConflict,
   onSelectPage,
 }) => {
-  const badge = getSaveStatusPresentation(saveState, isOnline);
+  const badge = getSaveStatusPresentation(saveState, isOnline, saveDetail);
 
   const lastSyncedLabel = lastSyncedAt
     ? new Intl.DateTimeFormat('tr-TR', {
@@ -232,17 +233,21 @@ export const StatusAndSyncBar: React.FC<StatusAndSyncBarProps> = ({
 
         {/* Sağ: Kayıt durumu rozeti, Çevrimiçi/Çevrimdışı hapı ve hızlı eylemler */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-          <div
+          <button
+            type="button"
             data-testid="save-status-badge"
             role="status"
             aria-live="polite"
             title={saveDetail || badge.label}
+            onClick={saveState === 'error' ? onOpenSyncSettings : undefined}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
               gap: '6px',
               padding: '4px 10px',
               borderRadius: 'var(--radius-pill)',
+              border: 'none',
+              cursor: saveState === 'error' ? 'pointer' : 'default',
               backgroundColor: badge.bgColor,
               color: badge.color,
               fontSize: '12px',
@@ -252,7 +257,7 @@ export const StatusAndSyncBar: React.FC<StatusAndSyncBarProps> = ({
           >
             {badge.icon}
             <span className="defterim-save-label-text">{badge.label}</span>
-          </div>
+          </button>
 
           <div
             data-testid="online-status-pill"

@@ -103,7 +103,10 @@ export interface SyncResult {
 export interface CloudSyncProvider {
   readonly type: SyncProviderType;
   testConnection(): Promise<{ ok: boolean; message: string }>;
-  pull(options?: { ifNoneMatch?: string }): Promise<{
+  pull(options?: {
+    ifNoneMatch?: string;
+    onProgress?: (detail: string) => void;
+  }): Promise<{
     vault: SyncVault | null;
     etag?: string;
     notModified?: boolean;
@@ -111,7 +114,10 @@ export interface CloudSyncProvider {
   push(
     vault: SyncVault,
     etag?: string,
-    options?: { forceFull?: boolean },
+    options?: {
+      forceFull?: boolean;
+      onProgress?: (detail: string) => void;
+    },
   ): Promise<{ remoteId: string; etag?: string }>;
 }
 

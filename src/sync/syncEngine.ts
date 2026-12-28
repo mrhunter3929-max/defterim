@@ -16,8 +16,12 @@ import type {
   SyncVault,
   ThemeSettings,
 } from '../types/models';
+import { withTimeout } from './compression';
 import { GitHubGistProvider, sanitizeVaultForSync } from './githubGistProvider';
 import { HttpSyncProvider } from './httpSyncProvider';
+
+const SYNC_WATCHDOG_TIMEOUT_MS = 90_000;
+const SYNC_WATCHDOG_MESSAGE = 'Eşitleme 90 saniye içinde tamamlanamadı. Lütfen tekrar deneyin.';
 
 export interface SyncServiceOptions {
   onStateChange?: (state: SaveState, detail?: string) => void;
@@ -455,6 +459,8 @@ export function createSyncService(
       for (const n of existingNbs) await storage.deleteNotebook(n.id);
     }
 
+    onStateChange?.('syncing', '3/3 Notlar cihaza kaydediliyor...');
+
     const activeNotebooks = remoteVault.notebooks.filter((n) => !n.deletedAt);
     const activeSections = remoteVault.sections.filter((s) => !s.deletedAt);
     const activePages = remoteVault.pages.filter((p) => !p.deletedAt);
@@ -541,12 +547,14 @@ export function createSyncService(
     }
 
     onStateChange?.('syncing', 'Bulutla eşitleniyor...');
+    const onProgress = (detail: string) => onStateChange?.('syncing', detail);
 
     try {
       const hasLocalChanges = await hasUnsyncedLocalChanges(config);
-      const pullOptions =
-        !hasLocalChanges && config.lastEtag ? { ifNoneMatch: config.lastEtag } : undefined;
-      const pullRes = await provider.pull(pullOptions);
+      const pullRes = await provider.pull({
+        ...(!hasLocalChanges && config.lastEtag ? { ifNoneMatch: config.lastEtag } : {}),
+        onProgress,
+      });
 
       if (pullRes.notModified) {
         const syncedAt = Date.now();
@@ -606,7 +614,7 @@ export function createSyncService(
 
       if (needsPush) {
         const vaultToPush = await buildLocalVault(nextRevision, nextEpoch);
-        const pushRes = await provider.push(vaultToPush, remoteEtag);
+        const pushRes = await provider.push(vaultToPush, remoteEtag, { onProgress });
         finalRemoteId = pushRes.remoteId;
         finalEtag = pushRes.etag ?? finalEtag;
       }
@@ -654,11 +662,21 @@ export function createSyncService(
     if (activeSyncPromise) {
       return activeSyncPromise;
     }
-    const next = syncQueue.then(() => runSyncNow(reason)).finally(() => {
-      if (activeSyncPromise === next) {
-        activeSyncPromise = null;
-      }
-    });
+    const next = syncQueue
+      .then(() =>
+        withTimeout(runSyncNow(reason), SYNC_WATCHDOG_TIMEOUT_MS, SYNC_WATCHDOG_MESSAGE).catch(
+          (error) => {
+            const detail = error instanceof Error ? error.message : 'Eşitleme hatası';
+            onStateChange?.('error', detail);
+            throw error;
+          },
+        ),
+      )
+      .finally(() => {
+        if (activeSyncPromise === next) {
+          activeSyncPromise = null;
+        }
+      });
     activeSyncPromise = next;
     syncQueue = next.catch(() => undefined);
     return next;
@@ -675,9 +693,10 @@ export function createSyncService(
     }
 
     onStateChange?.('syncing', 'Buluttan sıfırlanıyor...');
+    const onProgress = (detail: string) => onStateChange?.('syncing', detail);
 
     try {
-      const { vault: remoteVault, etag: remoteEtag } = await provider.pull();
+      const { vault: remoteVault, etag: remoteEtag } = await provider.pull({ onProgress });
       if (!remoteVault) {
         throw new Error('Bulutta indirilecek bir Defterim kasası bulunamadı.');
       }
@@ -697,7 +716,17 @@ export function createSyncService(
   };
 
   const replaceLocalFromCloud = (): Promise<SyncResult> => {
-    const next = syncQueue.then(() => runReplaceLocalFromCloud());
+    const next = syncQueue.then(() =>
+      withTimeout(
+        runReplaceLocalFromCloud(),
+        SYNC_WATCHDOG_TIMEOUT_MS,
+        SYNC_WATCHDOG_MESSAGE,
+      ).catch((error) => {
+        const detail = error instanceof Error ? error.message : 'Buluttan sıfırlama hatası';
+        onStateChange?.('error', detail);
+        throw error;
+      }),
+    );
     syncQueue = next.catch(() => undefined);
     return next;
   };
