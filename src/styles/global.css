@@ -563,45 +563,199 @@ button {
   }
 
   .note-prose table {
-    font-size: 0.84rem;
+    font-size: 0.85rem;
     max-width: 100%;
     display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    border-collapse: collapse;
+  }
+
+  .defterim-live-table-widget {
+    display: block;
+    width: 100%;
+    max-width: 100%;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
   }
 
   .note-prose th,
   .note-prose td {
-    padding: 0.42rem 0.55rem;
+    min-width: 115px;
+    max-width: 240px;
+    padding: 0.48rem 0.65rem;
     white-space: normal;
-    word-break: break-word;
+    word-break: normal;
+    overflow-wrap: break-word;
   }
 
-  .note-prose th {
-    min-width: 72px;
-  }
-
-  .note-prose pre {
-    font-size: clamp(9.5px, 2.5vw, 12.5px) !important;
-    line-height: 1.38 !important;
-    padding: 0.55rem 0.65rem !important;
+  .note-prose pre,
+  .defterim-live-codeblock-pre {
+    font-size: clamp(10px, 2.6vw, 12.5px) !important;
+    line-height: 1.4 !important;
+    padding: 0.6rem 0.7rem !important;
     white-space: pre !important;
     overflow-x: auto !important;
     -webkit-overflow-scrolling: touch;
   }
 
   .cm-defterim-codeblock-line {
-    font-size: clamp(9.5px, 2.5vw, 12.5px) !important;
-    line-height: 1.38 !important;
-    white-space: pre !important;
-    overflow-x: auto !important;
-    -webkit-overflow-scrolling: touch;
+    font-size: 12px !important;
+    line-height: 1.45 !important;
   }
 
   .katex-display {
     font-size: 0.92em;
     padding: 0.25rem 0.35rem;
   }
+}
+
+/* Tek parça kod / ASCII grafik kutusu ve Tam Ekran Görüntüleyici */
+.defterim-live-codeblock-widget {
+  margin: 0.65rem 0;
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--code-bg);
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.defterim-live-codeblock-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: rgba(128, 128, 128, 0.06);
+}
+
+.defterim-codeblock-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.defterim-codeblock-action-btn,
+.defterim-read-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.defterim-codeblock-action-btn:hover,
+.defterim-read-expand-btn:hover {
+  background-color: var(--accent-soft);
+  color: var(--accent-color);
+  border-color: var(--accent-color);
+}
+
+.defterim-live-codeblock-pre {
+  margin: 0;
+  padding: 0.75rem 0.9rem;
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  line-height: 1.48;
+  color: var(--text-primary);
+  background: transparent;
+  white-space: pre;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  tab-size: 4;
+}
+
+.defterim-live-codeblock-pre code {
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  font-size: inherit;
+}
+
+.note-prose pre.defterim-read-pre-enhanced {
+  position: relative;
+  padding-top: 2rem;
+}
+
+.defterim-read-expand-btn {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 2;
+}
+
+.defterim-diagram-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  background-color: rgba(15, 23, 42, 0.92);
+  color: #F8FAFC;
+  padding: 10px;
+}
+
+.defterim-diagram-lightbox-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  flex-shrink: 0;
+}
+
+.defterim-diagram-lightbox-title {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #E2E8F0;
+}
+
+.defterim-diagram-lightbox-close {
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.defterim-diagram-lightbox-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding: 12px;
+}
+
+.defterim-diagram-lightbox-pre {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background-color: #0F172A;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #F1F5F9;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.48;
+  white-space: pre;
+  tab-size: 4;
 }
 
 @media (max-width: 480px) {

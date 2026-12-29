@@ -21,7 +21,7 @@ import {
   toggleItalic,
   undoCmd,
 } from '../editor/editorCommands';
-import { livePreviewExtension } from '../editor/livePreviewPlugin';
+import { livePreviewExtension, openDiagramLightbox } from '../editor/livePreviewPlugin';
 import { renderMarkdownWithLatex } from '../editor/markdownRenderer';
 import { AUTO_FIX_PASTE_STORAGE_KEY } from '../constants/presets';
 import { processSmartPaste, processSmartPasteInput } from '../editor/smartPaste';
@@ -854,6 +854,30 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         : debouncedContent;
     return renderMarkdownWithLatex(source);
   }, [page?.id, page?.content, debouncedContent, viewMode]);
+
+  // Enhance <pre> blocks in read/split preview with a fullscreen "⤢ Büyüt" button
+  useEffect(() => {
+    if (viewMode === 'live') return;
+    const article = readPaneRef.current;
+    if (!article) return;
+    const preElements = article.querySelectorAll('pre');
+    preElements.forEach((pre) => {
+      if (pre.classList.contains('defterim-read-pre-enhanced')) return;
+      pre.classList.add('defterim-read-pre-enhanced');
+      const codeEl = pre.querySelector('code');
+      const codeText = (codeEl?.textContent ?? pre.textContent ?? '').replace(/\n+$/, '');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'defterim-read-expand-btn';
+      btn.textContent = '⤢ Büyüt';
+      btn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openDiagramLightbox(codeText, '');
+      });
+      pre.appendChild(btn);
+    });
+  }, [viewMode, renderedHtml]);
 
   const maxWidth =
     viewMode === 'split'

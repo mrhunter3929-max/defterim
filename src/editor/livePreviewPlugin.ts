@@ -279,6 +279,181 @@ class CodeFenceFooterWidget extends WidgetType {
   }
 }
 
+export function openDiagramLightbox(codeText: string, lang = ''): void {
+  if (typeof document === 'undefined') return;
+  document.querySelectorAll('.defterim-diagram-lightbox').forEach((node) => node.remove());
+
+  const overlay = document.createElement('div');
+  overlay.className = 'defterim-diagram-lightbox';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', lang ? `${lang} tam ekran` : 'Grafik tam ekran');
+
+  const header = document.createElement('div');
+  header.className = 'defterim-diagram-lightbox-header';
+
+  const title = document.createElement('span');
+  title.className = 'defterim-diagram-lightbox-title';
+  title.textContent = lang ? lang.toUpperCase() : 'GRAFİK / KOD';
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'defterim-diagram-lightbox-close';
+  closeBtn.textContent = '✕ Kapat';
+
+  header.appendChild(title);
+  header.appendChild(closeBtn);
+
+  const body = document.createElement('div');
+  body.className = 'defterim-diagram-lightbox-body';
+
+  const pre = document.createElement('pre');
+  pre.className = 'defterim-diagram-lightbox-pre';
+  const code = document.createElement('code');
+  code.textContent = codeText;
+  pre.appendChild(code);
+  body.appendChild(pre);
+
+  overlay.appendChild(header);
+  overlay.appendChild(body);
+
+  const cleanup = () => {
+    window.removeEventListener('keydown', onKeyDown);
+    overlay.remove();
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cleanup();
+    }
+  };
+
+  closeBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    cleanup();
+  });
+
+  overlay.addEventListener('click', (event) => {
+    if (event.target === overlay || event.target === body) {
+      cleanup();
+    }
+  });
+
+  window.addEventListener('keydown', onKeyDown);
+  document.body.appendChild(overlay);
+}
+
+class CodeBlockWidget extends WidgetType {
+  constructor(
+    readonly codeText: string,
+    readonly lang: string,
+    readonly editPos: number,
+  ) {
+    super();
+  }
+
+  eq(other: CodeBlockWidget): boolean {
+    return other.codeText === this.codeText && other.lang === this.lang;
+  }
+
+  updateDOM(dom: HTMLElement): boolean {
+    dom.dataset.editPos = String(this.editPos);
+    return true;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'defterim-live-codeblock-widget';
+    wrapper.dataset.editPos = String(this.editPos);
+
+    const header = document.createElement('div');
+    header.className = 'defterim-live-codeblock-header';
+
+    const label = document.createElement('span');
+    label.className = 'cm-defterim-codeblock-lang';
+    label.textContent = this.lang ? this.lang.toUpperCase() : 'KOD';
+
+    const actions = document.createElement('div');
+    actions.className = 'defterim-codeblock-actions';
+
+    const expandBtn = document.createElement('button');
+    expandBtn.type = 'button';
+    expandBtn.className = 'defterim-codeblock-action-btn';
+    expandBtn.textContent = '⤢ Büyüt';
+    expandBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openDiagramLightbox(this.codeText, this.lang);
+    });
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'defterim-codeblock-action-btn';
+    editBtn.textContent = 'Düzenle';
+    editBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const targetPos = Number(wrapper.dataset.editPos ?? this.editPos);
+      const clampedPos = Math.max(0, Math.min(targetPos, view.state.doc.length));
+      view.focus();
+      view.dispatch({
+        selection: { anchor: clampedPos },
+        scrollIntoView: true,
+      });
+    });
+
+    actions.appendChild(expandBtn);
+    actions.appendChild(editBtn);
+    header.appendChild(label);
+    header.appendChild(actions);
+
+    const pre = document.createElement('pre');
+    pre.className = 'defterim-live-codeblock-pre';
+    const code = document.createElement('code');
+    code.textContent = this.codeText;
+    pre.appendChild(code);
+
+    let startX = 0;
+    let startY = 0;
+    pre.addEventListener('pointerdown', (event) => {
+      startX = event.clientX;
+      startY = event.clientY;
+    });
+    pre.addEventListener('click', (event) => {
+      const dx = Math.abs(event.clientX - startX);
+      const dy = Math.abs(event.clientY - startY);
+      if (dx >= 8 || dy >= 8) return;
+      const targetPos = Number(wrapper.dataset.editPos ?? this.editPos);
+      const clampedPos = Math.max(0, Math.min(targetPos, view.state.doc.length));
+      view.focus();
+      view.dispatch({
+        selection: { anchor: clampedPos },
+        scrollIntoView: true,
+      });
+    });
+
+    wrapper.appendChild(header);
+    wrapper.appendChild(pre);
+    return wrapper;
+  }
+
+  ignoreEvent(event: Event): boolean {
+    return (
+      event.type === 'pointerdown' ||
+      event.type === 'pointermove' ||
+      event.type === 'pointerup' ||
+      event.type === 'touchstart' ||
+      event.type === 'touchmove' ||
+      event.type === 'touchend' ||
+      event.type === 'mousedown' ||
+      event.type === 'click' ||
+      event.type === 'scroll'
+    );
+  }
+}
+
 class TableWidget extends WidgetType {
   constructor(
     readonly markdown: string,
@@ -305,9 +480,16 @@ class TableWidget extends WidgetType {
     el.dataset.editPos = String(this.editPos);
     el.innerHTML = renderMarkdownWithLatex(this.markdown);
 
-    el.addEventListener('mousedown', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
+    let startX = 0;
+    let startY = 0;
+    el.addEventListener('pointerdown', (event) => {
+      startX = event.clientX;
+      startY = event.clientY;
+    });
+    el.addEventListener('click', (event) => {
+      const dx = Math.abs(event.clientX - startX);
+      const dy = Math.abs(event.clientY - startY);
+      if (dx >= 8 || dy >= 8) return;
       const targetPos = Number(el.dataset.editPos ?? this.editPos);
       const clampedPos = Math.max(0, Math.min(targetPos, view.state.doc.length));
       view.focus();
@@ -321,7 +503,17 @@ class TableWidget extends WidgetType {
   }
 
   ignoreEvent(event: Event): boolean {
-    return event.type === 'mousedown' || event.type === 'click';
+    return (
+      event.type === 'pointerdown' ||
+      event.type === 'pointermove' ||
+      event.type === 'pointerup' ||
+      event.type === 'touchstart' ||
+      event.type === 'touchmove' ||
+      event.type === 'touchend' ||
+      event.type === 'mousedown' ||
+      event.type === 'click' ||
+      event.type === 'scroll'
+    );
   }
 }
 
@@ -413,6 +605,66 @@ const multilineTableField = StateField.define<DecorationSet>({
       return decorations;
     }
     return buildMultilineTableDecorations(tr.state);
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+function buildMultilineCodeBlockDecorations(state: EditorState): DecorationSet {
+  const { fenceRanges } = state.field(mathAnalysisField);
+  const builder = new RangeSetBuilder<Decoration>();
+  const selRanges = state.selection.ranges;
+
+  for (let i = 0; i < fenceRanges.length; i++) {
+    const fence = fenceRanges[i];
+    if (selectionTouchesRange(selRanges, fence.from, fence.to)) {
+      continue;
+    }
+
+    const openLine = state.doc.lineAt(fence.from);
+    const closeLine = state.doc.lineAt(Math.max(fence.from, fence.to - 1));
+    const isClosed =
+      closeLine.number > openLine.number &&
+      /^\s*(?:>\s*)*(?:`{3,}|~{3,})\s*$/.test(closeLine.text);
+
+    const openMatch = openLine.text.match(/^\s*(?:>\s*)*(?:`{3,}|~{3,})(.*)$/);
+    const lang = openMatch ? openMatch[1].trim() : '';
+
+    const firstInnerLineNo = openLine.number + 1;
+    const lastInnerLineNo = isClosed ? closeLine.number - 1 : closeLine.number;
+    const innerLines: string[] = [];
+    for (let ln = firstInnerLineNo; ln <= lastInnerLineNo; ln++) {
+      if (ln <= state.doc.lines) {
+        innerLines.push(state.doc.line(ln).text);
+      }
+    }
+    const innerText = innerLines.join('\n');
+    const editPos =
+      openLine.number < state.doc.lines
+        ? state.doc.line(openLine.number + 1).from
+        : openLine.from;
+
+    builder.add(
+      fence.from,
+      fence.to,
+      Decoration.replace({
+        widget: new CodeBlockWidget(innerText, lang, editPos),
+        block: true,
+      }),
+    );
+  }
+
+  return builder.finish();
+}
+
+const multilineCodeBlockField = StateField.define<DecorationSet>({
+  create(state) {
+    return buildMultilineCodeBlockDecorations(state);
+  },
+  update(decorations, tr) {
+    if (!tr.docChanged && !tr.selection) {
+      return decorations;
+    }
+    return buildMultilineCodeBlockDecorations(tr.state);
   },
   provide: (field) => EditorView.decorations.from(field),
 });
@@ -835,6 +1087,9 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
   const activeReplacedTables = tableRanges.filter(
     (t) => !selectionTouchesRange(selRanges, t.from, t.to),
   );
+  const activeReplacedCodeBlocks = fenceRanges.filter(
+    (f) => !selectionTouchesRange(selRanges, f.from, f.to),
+  );
 
   // 2. Line-by-line visible decorations (headings, blockquotes, checkboxes, lists, hr, blank lines, inline syntax)
   const seenLines = new Set<number>();
@@ -852,8 +1107,11 @@ function buildVisibleDecorations(view: EditorView): DecorationSet {
       const lineText = line.text;
       const lineActive = selectionTouchesRange(selRanges, line.from, line.to);
 
-      // Skip lines inside tables replaced by multilineTableField
-      if (isInsideRanges(line.from, activeReplacedTables)) {
+      // Skip lines inside tables or code blocks replaced by block widgets
+      if (
+        isInsideRanges(line.from, activeReplacedTables) ||
+        isInsideRanges(line.from, activeReplacedCodeBlocks)
+      ) {
         continue;
       }
 
@@ -1470,6 +1728,7 @@ export function livePreviewExtension(): Extension {
     mathAnalysisField,
     multilineBlockMathField,
     multilineTableField,
+    multilineCodeBlockField,
     livePreviewViewPlugin,
     livePreviewLinkHandler,
     livePreviewTheme,
