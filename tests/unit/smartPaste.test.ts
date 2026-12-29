@@ -549,4 +549,37 @@ describe('smartPaste', () => {
     );
     expect(fromPyCodeBox).toBe('```python\n# comment\ndef f(): return 1\n```');
   });
+
+  it('preserves line breaks and alignment inside <pre><code> ASCII diagrams (div, br, fenced)', () => {
+    const divDiagramHtml =
+      '<pre><code><div>  i ^     BP_sol    BP0</div><div>    |       /        /</div><div>    +---------------&gt; Y</div></code></pre>';
+    const fromDivs = htmlToCleanMarkdown(divDiagramHtml);
+    expect(fromDivs).toBe(
+      '```\n  i ^     BP_sol    BP0\n    |       /        /\n    +---------------> Y\n```',
+    );
+
+    const brDiagramHtml =
+      '<pre><code>  i ^   \\ IS        / LM<br> i0 +-----• E------/<br>    +--------------&gt; Y</code></pre>';
+    const fromBr = htmlToCleanMarkdown(brDiagramHtml);
+    expect(fromBr).toBe(
+      '```\n  i ^   \\ IS        / LM\n i0 +-----• E------/\n    +--------------> Y\n```',
+    );
+
+    const fencedAscii = [
+      'Bu düz paragraf',
+      'alt satıra devam ediyor.',
+      '',
+      '```',
+      '  i ^      \\ IS               / LM',
+      '    |       \\                /',
+      ' i0 +--------• E------------/',
+      '    +----------------------> Y',
+      '```',
+    ].join('\n');
+    const cleaned = cleanMarkdownSpacing(fencedAscii);
+    expect(cleaned).toContain('Bu düz paragraf alt satıra devam ediyor.');
+    expect(cleaned).toContain(
+      '```\n  i ^      \\ IS               / LM\n    |       \\                /\n i0 +--------• E------------/\n    +----------------------> Y\n```',
+    );
+  });
 });

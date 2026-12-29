@@ -1,8 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import 'katex/dist/katex.min.css';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  isolateHistory,
+} from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
-import { Annotation, EditorState, type Extension } from '@codemirror/state';
+import { Annotation, EditorState, Transaction, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { ChevronDown, ChevronUp, FileDown, FileText, Search, Upload, X } from 'lucide-react';
 import type { NoteEditorProps } from '../types/contracts';
@@ -10,8 +16,10 @@ import {
   insertBlockMath,
   insertInlineMath,
   oneNoteSelectAll,
+  redoCmd,
   toggleBold,
   toggleItalic,
+  undoCmd,
 } from '../editor/editorCommands';
 import { livePreviewExtension } from '../editor/livePreviewPlugin';
 import { renderMarkdownWithLatex } from '../editor/markdownRenderer';
@@ -596,6 +604,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const activePageIdRef = useRef<string | null>(page?.id ?? null);
   const lastSyncedPageIdRef = useRef<string | null>(null);
+  const pageStatesRef = useRef<Map<string, EditorState>>(new Map());
   const onContentChangeRef = useRef(onContentChange);
   const openFindBarRef = useRef<() => void>(() => {});
   const autoFixPasteRef = useRef(autoFixPaste);
@@ -648,7 +657,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const extensions = useMemo<Extension[]>(
     () => [
-      history(),
+      history({ minDepth: 200, newGroupDelay: 400 }),
       markdown(),
       EditorView.lineWrapping,
       keymap.of([
@@ -697,6 +706,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             ...view.state.replaceSelection(cleaned),
             scrollIntoView: true,
             userEvent: 'input.paste',
+            annotations: isolateHistory.of('full'),
           });
           return true;
         },
@@ -716,6 +726,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             ...view.state.replaceSelection(cleaned),
             scrollIntoView: true,
             userEvent: 'input.paste',
+            annotations: isolateHistory.of('full'),
           });
           return true;
         },
@@ -783,12 +794,40 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (!view || !page) return;
 
     if (lastSyncedPageIdRef.current !== page.id) {
+      const prevId = lastSyncedPageIdRef.current;
+      if (prevId) {
+        const cache = pageStatesRef.current;
+        cache.delete(prevId);
+        cache.set(prevId, view.state);
+        while (cache.size > 20) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey === undefined) break;
+          cache.delete(oldestKey);
+        }
+      }
+
       lastSyncedPageIdRef.current = page.id;
-      const freshState = EditorState.create({
-        doc: page.content,
-        extensions: extensionsRef.current,
-      });
-      view.setState(freshState);
+      const cachedState = pageStatesRef.current.get(page.id);
+      if (cachedState) {
+        view.setState(cachedState);
+        const cachedDoc = cachedState.doc.toString();
+        if (cachedDoc !== page.content) {
+          view.dispatch({
+            changes: { from: 0, to: cachedDoc.length, insert: page.content },
+            annotations: [
+              programmaticSyncAnnotation.of(true),
+              Transaction.addToHistory.of(false),
+            ],
+          });
+        }
+      } else {
+        const freshState = EditorState.create({
+          doc: page.content,
+          extensions: extensionsRef.current,
+        });
+        view.setState(freshState);
+      }
+
       if (viewMode === 'split') {
         setDebouncedContent(page.content);
       }
@@ -799,7 +838,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (currentDoc !== page.content) {
       view.dispatch({
         changes: { from: 0, to: currentDoc.length, insert: page.content },
-        annotations: programmaticSyncAnnotation.of(true),
+        annotations: [
+          programmaticSyncAnnotation.of(true),
+          Transaction.addToHistory.of(false),
+        ],
       });
     }
   }, [page?.id, page?.content]);
@@ -1003,6 +1045,30 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               findInputRef.current?.focus();
               findInputRef.current?.select();
             }, 10);
+          }
+          return;
+        }
+        if (
+          (event.ctrlKey || event.metaKey) &&
+          !event.altKey &&
+          (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y')
+        ) {
+          if (isNativeTextInput(event.target)) {
+            return;
+          }
+          const targetEl = event.target instanceof HTMLElement ? event.target : null;
+          if (targetEl?.closest('.cm-content')) {
+            return;
+          }
+          const view = editorViewRef.current;
+          if (view && page && viewMode !== 'read') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.key.toLowerCase() === 'y' || event.shiftKey) {
+              redoCmd(view);
+            } else {
+              undoCmd(view);
+            }
           }
           return;
         }

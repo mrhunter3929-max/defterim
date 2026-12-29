@@ -40,9 +40,7 @@ function convertTabTableBlock(rows: string[]): string {
   ].join('\n');
 }
 
-export function autoFixLectureNoteArtifacts(text: string): string {
-  if (!text) return '';
-
+function autoFixOutsideCodeFences(text: string): string {
   // 1. Normalize OneNote PDF spacing diacritics & equation artifacts
   let out = normalizeTurkishEquationDiacritics(text);
   out = out.replace(/\[Denklem\]\s*/g, '');
@@ -290,6 +288,52 @@ export function autoFixLectureNoteArtifacts(text: string): string {
   }
 
   return mergedProse.join('\n');
+}
+
+export function autoFixLectureNoteArtifacts(text: string): string {
+  if (!text) return '';
+  if (!/(?:^|\n)[ \t]*(?:`{3,}|~{3,})/.test(text)) {
+    return autoFixOutsideCodeFences(text);
+  }
+
+  const lines = text.split('\n');
+  const segments: Array<{ isCode: boolean; lines: string[] }> = [];
+  let current: { isCode: boolean; lines: string[] } = { isCode: false, lines: [] };
+  let activeFence: { char: '`' | '~'; length: number } | null = null;
+
+  for (const line of lines) {
+    if (!activeFence) {
+      const openMatch = /^[ \t]*(`{3,}|~{3,})/.exec(line);
+      if (openMatch) {
+        if (current.lines.length > 0) {
+          segments.push(current);
+        }
+        activeFence = {
+          char: openMatch[1][0] as '`' | '~',
+          length: openMatch[1].length,
+        };
+        current = { isCode: true, lines: [line] };
+        continue;
+      }
+      current.lines.push(line);
+    } else {
+      current.lines.push(line);
+      const closeRe = new RegExp(`^[ \\t]*${activeFence.char}{${activeFence.length},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        segments.push(current);
+        current = { isCode: false, lines: [] };
+        activeFence = null;
+      }
+    }
+  }
+
+  if (current.lines.length > 0) {
+    segments.push(current);
+  }
+
+  return segments
+    .map((seg) => (seg.isCode ? seg.lines.join('\n') : autoFixOutsideCodeFences(seg.lines.join('\n'))))
+    .join('\n');
 }
 const LIST_ITEM_RE = /^[ \t]*(?:[-*+]|\d+\.)\s+/;
 const BLOCKQUOTE_LINE_RE = /^[ \t]*>/;
@@ -1007,25 +1051,74 @@ function detectCodeLanguage(preEl: Element): string {
   return '';
 }
 
+const PRE_LINE_WRAPPER_TAGS = new Set(['DIV', 'P', 'LI', 'TR']);
+
+function isPreLineWrapper(el: Element): boolean {
+  const tag = el.tagName.toUpperCase();
+  if (PRE_LINE_WRAPPER_TAGS.has(tag)) return true;
+  if (tag === 'SPAN') {
+    const cls = el.getAttribute('class') ?? '';
+    if (/(?:^|\s)(?:line|cm-line|code-line|hljs-line|token-line)(?:\s|$)/i.test(cls)) {
+      return true;
+    }
+    const style = el.getAttribute('style') ?? '';
+    if (/display\s*:\s*block\b/i.test(style)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractStructuredPreText(root: Node): string {
+  if (root.nodeType === 3) {
+    return root.nodeValue ?? '';
+  }
+  if (root.nodeType !== 1) {
+    return '';
+  }
+  const el = root as Element;
+  if (el.tagName.toUpperCase() === 'BR') {
+    return '\n';
+  }
+
+  let out = '';
+  const children = Array.from(el.childNodes);
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    const isBlock = child.nodeType === 1 && isPreLineWrapper(child as Element);
+    if (isBlock && out.length > 0 && !out.endsWith('\n')) {
+      out += '\n';
+    }
+    const childText = extractStructuredPreText(child);
+    out += childText;
+    if (isBlock && i < children.length - 1 && !out.endsWith('\n')) {
+      out += '\n';
+    }
+  }
+  return out;
+}
+
 function extractPreCodeText(preEl: Element): string {
   const codeEls = Array.from(preEl.querySelectorAll('code'));
   let rawCode = '';
 
   if (codeEls.length === 1) {
-    rawCode = codeEls[0].textContent ?? '';
+    rawCode = extractStructuredPreText(codeEls[0]);
   } else if (codeEls.length > 1) {
     // Prefer top-level <code> elements not nested inside another <code>
     const topCodeEls = codeEls.filter(
       (el) => !el.parentElement || el.parentElement.closest('code') === null,
     );
-    rawCode = topCodeEls.map((el) => el.textContent ?? '').join('');
+    rawCode = topCodeEls
+      .map((el) => extractStructuredPreText(el))
+      .join(topCodeEls.length > 1 ? '\n' : '');
   } else {
     const clone = preEl.cloneNode(true) as Element;
     for (const header of findPreHeaderContainers(clone)) {
       header.remove();
     }
     clone.querySelectorAll(PRE_COPY_CONTROL_SELECTOR).forEach((btn) => btn.remove());
-    rawCode = clone.textContent ?? '';
+    rawCode = extractStructuredPreText(clone);
   }
 
   return rawCode
