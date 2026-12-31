@@ -113,6 +113,28 @@ export const App: React.FC = () => {
     includeHeader: boolean;
   } | null>(null);
 
+  const isDarkPrint =
+    printSnapshot?.paperStyle === 'current-theme' &&
+    printSnapshot.textColor.toLowerCase() !== '#111827';
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (printSnapshot && isDarkPrint) {
+      root.dataset.printTheme = 'dark';
+      root.style.setProperty('--print-page-bg', printSnapshot.bgColor);
+    } else if (printSnapshot) {
+      root.dataset.printTheme = 'light';
+      root.style.setProperty('--print-page-bg', '#FFFFFF');
+    } else {
+      delete root.dataset.printTheme;
+      root.style.removeProperty('--print-page-bg');
+    }
+    return () => {
+      delete root.dataset.printTheme;
+      root.style.removeProperty('--print-page-bg');
+    };
+  }, [printSnapshot, isDarkPrint]);
+
   const refreshFromStorage = useCallback(async (preferredPageId?: string | null) => {
     const storage = storageRef.current;
     if (!storage) return;
@@ -1229,6 +1251,7 @@ export const App: React.FC = () => {
       className="defterim-print-sheet note-prose"
       data-testid="pdf-print-sheet"
       data-print-theme={printSnapshot?.paperStyle === 'current-theme' ? 'current' : 'white'}
+      data-print-dark={isDarkPrint ? 'true' : 'false'}
       style={
         printSnapshot
           ? ({

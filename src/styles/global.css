@@ -803,7 +803,7 @@ button {
   #root {
     height: auto !important;
     overflow: visible !important;
-    background: #FFFFFF !important;
+    background: var(--print-page-bg, #FFFFFF) !important;
     color: #111827 !important;
   }
 
@@ -849,8 +849,6 @@ button {
   }
 
   .defterim-print-sheet .katex-display,
-  .defterim-print-sheet pre,
-  .defterim-print-sheet blockquote,
   .defterim-print-sheet tr {
     break-inside: avoid;
     page-break-inside: avoid;
@@ -901,6 +899,35 @@ button {
     --text-primary: var(--print-text-color, #111827);
     --text-secondary: var(--print-text-color, #374151);
     --katex-ink: var(--print-text-color, #111827);
+  }
+
+  .defterim-print-sheet[data-print-theme="current"][data-print-dark="true"] {
+    --text-primary: #F1F5F9;
+    --text-secondary: #CBD5E1;
+    --text-muted: #94A3B8;
+    --katex-ink: #F1F5F9;
+    --border-subtle: rgba(148, 163, 184, 0.28);
+    --border-strong: rgba(148, 163, 184, 0.45);
+    --code-bg: rgba(15, 23, 42, 0.65);
+    --table-header-bg: rgba(30, 41, 59, 0.85);
+    --blockquote-bg: rgba(30, 41, 59, 0.6);
+    --heading-1: #93C5FD;
+    --heading-2: #60A5FA;
+    --heading-3: #7DD3FC;
+    --heading-4: #A5B4FC;
+    --heading-5: #C4B5FD;
+    --heading-6: #CBD5E1;
+    --link-color: #93C5FD;
+    --highlight-bg: rgba(250, 204, 21, 0.28);
+    --inline-code-color: #FDA4AF;
+  }
+
+  .defterim-print-sheet[data-print-theme="current"][data-print-dark="true"] .defterim-print-meta {
+    color: #94A3B8 !important;
+  }
+
+  .defterim-print-sheet[data-print-theme="current"][data-print-dark="true"] .defterim-print-header {
+    border-bottom-color: rgba(148, 163, 184, 0.3) !important;
   }
 
   .defterim-print-sheet[data-print-theme="current"] .katex,
